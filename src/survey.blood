@@ -45,7 +45,7 @@ pub fn kind_of(d: Destination, asked: Option<ForgeKind>, prefs: Prefs, env: Vec<
     for (key, value) in env {
         let host = bare_host(value)
         if key == "GH_HOST" && host == d.host { return .GitHub }
-        if (key == "GITLAB_HOST" || key == "GL_HOST") && host == d.host { return .GitLab }
+        if (key == "GITLAB_HOST" || key == "GL_HOST" || key == "GITLAB_URI") && host == d.host { return .GitLab }
     }
     if d.host.contains("gitlab") { return .GitLab }
     if d.host.contains("github") { return .GitHub }

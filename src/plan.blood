@@ -69,8 +69,8 @@ priv fn result(rule: Rule, checks: Vec<Check>, sha: str) -> Option<Check> {
     let out: Option<Check> = .None
     for c in checks {
         if !counts(rule, c, sha) { continue }
-        let state = if out is .Some(before) { combine(before.state, c.state) } else { c.state }
-        if out is .None || state != .Passed { out = .Some(Check { state, ..c.clone() }) }
+        if out is .Some(before) { if combine(before.state, c.state) == before.state { continue } }
+        out = .Some(c.clone())
     }
     out
 }

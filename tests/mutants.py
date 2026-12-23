@@ -25,6 +25,7 @@ MUTANTS = [
     ("reuse a check because the files match", "plan.blood", "if result(rule, old.checks, old.sha) is .Some(c) {", "if result(rule, old.checks, old.sha) is .Some(c) {\n            out.action = .Reuse", "plan_same_files_are_not_proof"),
     ("reuse a check the queue repeats", "plan.blood", "if f.landing.retests {", "if false {", "plan_queue_retests"),
     ("ignore the GitLab push rule", "gitlab.blood", "if !granted {", "if false {", "plan_gitlab_routes"),
+    ("ignore hidden GitLab push rules", "gitlab.blood", "if !absent {", "if false {", "plan_gitlab_routes"),
     ("print escapes", "process.blood", "if c >= 32 && ", "if ", "text_output"),
 ]
 lab = threading.Lock()

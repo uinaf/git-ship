@@ -14,6 +14,7 @@ A, B, C, M = "a1" * 20, "b2" * 20, "c3" * 20, "d4" * 20
 T0 = "2026-01-02T03:04:05Z"
 FAST = ["--interval", "30ms", "--settle", "90ms", "--appear", "150ms", "--bot-wait", "250ms", "--timeout", "3s"]
 CASES = []
+MISSING = object()
 
 
 def case(f):
@@ -30,7 +31,7 @@ def route(steps, ticks, state, key):
     if key in ticks:
         state["n"] += 1
     step = steps[min(max(state["n"], 1), len(steps)) - 1]
-    return step.get(key)
+    return step.get(key, MISSING)
 
 
 class Forge(http.server.BaseHTTPRequestHandler):
@@ -54,7 +55,7 @@ class Forge(http.server.BaseHTTPRequestHandler):
 
     def reply(self, key):
         r = route(self.lab["steps"], self.lab["ticks"], self.lab["state"], key)
-        if r is None:
+        if r is MISSING:
             return self.refuse(f"no route for {key}")
         self.lab["calls"].append(key)
         if isinstance(r, dict) and "_exit" in r:
@@ -845,6 +846,8 @@ def plan_verified_fast_forward():
         ):
             got = go(*evidence).expect(0, "request", verified_fast_forward=["check_not_passed"])
             assert got.checks() == {"verify": (action, text)}, got.checks()
+        for pair in ([run(id=1), run(conclusion="FAILURE", wf=2, id=2)], [run(conclusion="FAILURE", wf=2, id=2), run(id=1)]):
+            assert go(*pair).json["checks"][0]["url"].endswith("/runs/2")
         got = go(run(), run("lint", "FAILURE", id=2)).expect(0, "verified_fast_forward")
         assert got.checks()["lint"][0] == "fix" and not got.json["checks"][1]["required"]
 
@@ -934,6 +937,13 @@ def plan_usage_and_errors():
     with Repo("git@git.example:acme/tool.git") as r:
         got = r.plan({}).r
         assert got.code == 2 and "--forge" in got.err
+    for key in ("GITLAB_URI", "GITLAB_HOST"):
+        with Repo("https://git.corp.example/group/sub/tool.git") as r:
+            GLP.host = "git.corp.example"
+            try:
+                r.plan(glp(r), env={key: "https://git.corp.example"}).expect(0, "direct")
+            finally:
+                GLP.host = "gitlab.com"
 
 
 def glp(repo, *pipes, tip=None, protected=None, level=40, can_push=True, known=True, **project):
@@ -941,7 +951,7 @@ def glp(repo, *pipes, tip=None, protected=None, level=40, can_push=True, known=T
     q = lambda sha: f"{P}/pipelines?sha={sha}"
     out = {P: {"web_url": "https://gitlab.com/group/sub/tool", "default_branch": "main", "archived": False, "merge_trains_enabled": False, "merge_pipelines_enabled": False, "only_allow_merge_if_pipeline_succeeds": False, **project},
            P + "/repository/branches/main": {"name": "main", "commit": {"id": tip}, "protected": protected is not None, "can_push": can_push},
-           "user": {"id": 9, "username": "me"}, P + "/members/all": [], P + "/members/all/9": {"id": 9, "username": "me", "access_level": level} if level else DENIED,
+           "user": {"id": 9, "username": "me"}, P + "/push_rule": None if level and level >= 40 else {"_exit": 1, "_err": "glab: 403 Forbidden (HTTP 403)"}, P + "/members/all": [], P + "/members/all/9": {"id": 9, "username": "me", "access_level": level} if level else DENIED,
            f"{P}/repository/commits/{tip}": {"id": tip}, q(tip) + "&ref=main": [pipe("success", 90, tip, "push", "main")], q(tip) + "&ref=main&source=parent_pipeline": [],
            f"{P}/repository/commits/{repo.head}": {"id": repo.head} if known else DENIED, q(repo.head): list(pipes)}
     if protected is not None:
@@ -962,9 +972,12 @@ def plan_gitlab_routes():
         r.plan(glp(r, protected=[guard("release/*", 40)])).expect(0, "request", direct=["protection_hidden"])
         r.plan(glp(r, protected=DENIED)).expect(0, "request", direct=["protection_hidden"])
         r.plan(glp(r, protected=[guard("main", 0)])).expect(0, "request", direct=["push_restricted"])
-        r.plan(glp(r, protected=[guard("main", 40)], level=30)).expect(0, "request", direct=["push_restricted"])
-        r.plan(glp(r, protected=[guard("main", 40)], level=None)).expect(0, "request", direct=["push_restricted"])
+        r.plan(glp(r, protected=[guard("main", 40)], level=30)).expect(0, "request", direct=["push_restricted", "rules_hidden"])
+        r.plan(glp(r, protected=[guard("main", 40)], level=None)).expect(0, "request", direct=["push_restricted", "rules_hidden"])
         r.plan(glp(r, protected=[guard("main", 40, owners=True)])).expect(0, "request", direct=["review_required"])
+        r.plan(glp(r, level=30)).expect(0, "request", direct=["rules_hidden"])
+        for rule, codes in ((DENIED, []), ({"max_file_size": 0, "commit_message_regex": "", "reject_unsigned_commits": None}, []), ({"reject_unsigned_commits": True}, ["unsigned_commits"]), ({"commit_message_regex": "x"}, ["rule_not_checked"]), ({"prevent_secrets": True}, ["rule_not_checked"])):
+            r.plan(merge(glp(r), {P + "/push_rule": rule})).expect(0, "request" if codes else "direct", direct=codes)
         r.plan(glp(r, can_push=False)).expect(0, "request", direct=["no_push_access"])
 
 
