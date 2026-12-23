@@ -29,7 +29,7 @@ SUMS
   id lab >/dev/null 2>&1 || useradd -m lab
   rm -rf "$WORK"
   cp -r "$1" "$WORK"
-  (cd "$WORK" && HOME=/home/lab /opt/blood/blood pkg fetch)
+  HOME=/home/lab PATH="/opt/blood:$PATH" "$WORK/tests/lock.sh"
   chown -R lab "$WORK" /home/lab
 }
 
