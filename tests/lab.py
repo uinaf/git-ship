@@ -740,6 +740,10 @@ def waiting_for_a_push_keeps_a_cursor():
     assert r.cursor
     new = gh(pull(B, [run()], comments={"nodes": [post("c1", at="2026-01-02T03:30:00Z")]}))
     GH.run([new], "--since", r.cursor, "--head", B).expect(1, "attention", ["feedback"])
+    GH.run([new], "--since", r.cursor).expect(1, "attention", ["feedback"])
+    again = GH.run([old], "--since", r.cursor, "--appear", "9s", "--timeout", "400ms").expect(3, "timeout", ["head_pending"])
+    GH.run([old], "--since", again.cursor).expect(1, "head_changed", [], previous=B, head=A)
+    GH.run([gh(pull(B, [run()]))], "--since", again.cursor).expect(0, "ready", [], head=B)
 
 
 @case
@@ -753,6 +757,7 @@ def gh_merge_of_another_head_is_not_yours():
     merged = merge({"graphql:pull:acme/tool:7": pull(A, state="MERGED", mergeCommit={"oid": M})}, landed(M, (), [action()]))
     GH.run([merged], "--head", B).expect(1, "head_changed", [], previous=B, head=A, landed=M)
     GH.run([merged], "--head", A).expect(0, "runs_passed", [], landed=M)
+    GH.run([gh(pull(B, [run(conclusion=None)])), merged], "--head", B).expect(1, "head_changed", [], previous=B, head=A, landed=M)
 
 
 @case

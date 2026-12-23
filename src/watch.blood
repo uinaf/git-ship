@@ -82,11 +82,13 @@ priv fn begin(q: Request, started: u64) -> Watch {
     let t = q.target.clone()
     let place = Place { forge: t.forge.name(), host: t.host.clone(), project: t.project.clone(), target: t.key() }
     let last = Report { outcome: .Timeout, target: place }
+    let head: Option<str> = q.head.clone()
     if q.since is .Some(m) {
+        if m.awaited && head is .None { head = .Some(m.head.clone()) }
         last.head = .Some(m.head.clone())
         last.cursor = .Some(encode_cursor(t, m))
     }
-    Watch { q: q.clone(), started, deadline: started + q.timeout, memory: q.since.clone(), expected: q.head.clone(), hold: Hold { started, since: started }, last }
+    Watch { q: Request { head: head.clone(), ..q.clone() }, started, deadline: started + q.timeout, memory: q.since.clone(), expected: head, hold: Hold { started, since: started }, last }
 }
 
 priv fn Watch.landed(s: Watch) -> bool { s.merged.is_some() || s.q.target.subject is .Commit(_) }
@@ -184,6 +186,7 @@ priv fn remember(mut s: Watch, snap: Snapshot) -> Memory fails { Stopped } {
     if s.expected is .Some(want) {
         if m.head != want { m.told = [] }
         m.head = want.clone()
+        m.awaited = false
         s.memory = .Some(m.clone())
         s.expected = .None
     }
@@ -268,13 +271,12 @@ priv fn after_read(mut s: Watch, snap: Snapshot, now: u64, pause: u64) -> Next n
     s.started_well = true
     if lags(s.expected, snap) && (s.q.once || now - s.started < s.q.patience.appear) {
         start_memory(mut s, snap)?
-        if s.memory is .Some(m) { s.last.cursor = .Some(encode_cursor(s.q.target, m)) }
+        if s.memory is .Some(m) { s.last.cursor = .Some(encode_cursor(s.q.target, Memory { head: s.expected.clone() ?? m.head.clone(), awaited: true, ..m.clone() })) }
         note("waiting for the forge to show the pushed head", mut s.shown)
         s.last.outcome = .Pending
         s.last.reasons = [reason(.HeadPending, s.expected.clone() ?? "", .Some(snap.url.clone()))]
         return if s.q.once { .Done } else { .Pause(std.num.min(s.q.interval, RETRY_WAIT_NS)) }
     }
-    let wanted = s.expected.clone()
     let m = remember(mut s, snap)?
     let verdict = if s.landed() { decide_landed(snap) } else { decide(m, snap, s.q.own) }
     let next = advance(m, snap)
@@ -295,7 +297,7 @@ priv fn after_read(mut s: Watch, snap: Snapshot, now: u64, pause: u64) -> Next n
                 return .Done
             }
             if m.head != snap.head { s.last.previous = .Some(m.head.clone()) }
-            if wanted.is_some() && m.head != snap.head {
+            if s.q.head.is_some() && s.q.head != .Some(snap.head.clone()) {
                 s.last.outcome = .HeadChanged
                 return .Done
             }
