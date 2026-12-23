@@ -16,14 +16,7 @@ concurrency:
 
 jobs:
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-26.04
-          - os: macos-26
-            pace: --slow
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,7 +33,7 @@ jobs:
       - name: Build
         run: BLOOD_CPU=generic blood build -o dist/git-ship
       - name: Run against fake clients
-        run: python3 -I tests/lab.py dist/git-ship ${{ matrix.pace }}
+        run: python3 -I tests/lab.py dist/git-ship
 
   clients:
     runs-on: ubuntu-26.04

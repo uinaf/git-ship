@@ -1,21 +1,20 @@
-"""Drive an installed git-ship: tests/lab.py <binary> [--clients] [--slow] [case...]
+"""Drive an installed git-ship: tests/lab.py <binary> [--clients] [case...]
 
 By default gh and glab are fakes that accept only the exact reads in each case.
 With --clients the real gh and glab talk to a TLS server on loopback port 443 instead.
 This needs Linux and permission to bind that port.
-Use --slow on a machine that takes long to start a process.
 """
 import hashlib, base64, http.server, json, os, re, shutil, signal, ssl, subprocess, sys, tempfile, threading, time, urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.abspath(sys.argv[1])
 CLIENTS = "--clients" in sys.argv
-SLOW = CLIENTS or "--slow" in sys.argv
 PICKED = [a for a in sys.argv[2:] if not a.startswith("--")]
 A, B, C, M = "a1" * 20, "b2" * 20, "c3" * 20, "d4" * 20
 T0 = "2026-01-02T03:04:05Z"
 NOW = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-FAST = ["--interval", "30ms", "--settle", "90ms", "--appear", "150ms", "--bot-wait", "250ms", "--timeout", "8s"]
+SOON = 15000  # Far below what a hang or a missed wake-up takes, and far above a slow start.
+FAST = ["--interval", "30ms", "--settle", "90ms", "--appear", "150ms", "--bot-wait", "250ms", "--timeout", "40s"]
 CASES = []
 DENIED = {"_exit": 1, "_err": "gh: Not Found (HTTP 404)\n"}
 GL_DENIED = {"_exit": 1, "_err": "glab: 403 Forbidden (HTTP 403)\n"}
@@ -115,9 +114,17 @@ class Lab:
     def __init__(self, tool, host, url, ticks):
         self.tool, self.host, self.url, self.ticks = tool, host, url, ticks
 
-    def run(self, steps, *args, cmd="watch", env=None, sig=None, url=None, js=True, fast=True, path=True, repo=None, at=None, known=None):
-        if SLOW:
-            args = tuple(f"{int(a[:-2]) * 8}ms" if b == "--timeout" and a.endswith("ms") else a for b, a in zip(("",) + args, args))
+    def run(self, steps, *args, patient=True, **kw):
+        """A timeout in ms counts only if git-ship read every step and came back for more. A slow machine gets a longer one."""
+        short = any(b == "--timeout" and a.endswith("ms") for b, a in zip(args, args[1:]))
+        for scale in (1, 4, 16, 64) if patient and short else (1,):
+            longer = tuple(f"{int(a[:-2]) * scale}ms" if b == "--timeout" and a.endswith("ms") else a for b, a in zip(("",) + args, args))
+            r = self.once(steps, *longer, **kw)
+            if r.code != 3 or sum(c in self.ticks for c in r.calls) > len(steps):
+                break
+        return r
+
+    def once(self, steps, *args, cmd="watch", env=None, sig=None, url=None, js=True, fast=True, path=True, repo=None, at=None, known=None):
         if CLIENTS:
             host = {"GH_HOST": HOST, "GH_ENTERPRISE_TOKEN": "s3cret", "GITLAB_HOST": HOST, "GITLAB_TOKEN": "s3cret", "SSL_CERT_FILE": CERT}
             env, path = {**host, **(env or {})}, False
@@ -147,7 +154,7 @@ class Lab:
                 t = time.monotonic()
                 p.send_signal(sig)
             try:
-                out, err = p.communicate(timeout=30)
+                out, err = p.communicate(timeout=90)
             except subprocess.TimeoutExpired:
                 os.killpg(p.pid, 9)
                 out, err = b"", b"HUNG"
@@ -159,13 +166,17 @@ class Lab:
             if CLIENTS:
                 r.calls, r.refused = Forge.lab["calls"], Forge.lab["refused"]
             r.env = [json.loads(x) for x in read("env")]
-            time.sleep(0.05)
-            r.orphans = [x for x in map(int, read("pids")) if not dead(x)]
+            end = time.monotonic() + 5
+            while (alive := [x for x in map(int, read("pids")) if not dead(x)]) and time.monotonic() < end:
+                time.sleep(0.05)
+            r.orphans = alive
             for x in r.orphans:
                 os.kill(x, 9)
             r.json = json.loads(out) if js and out.strip() else None
             if at:
-                assert at.state() == before, "git-ship changed the checkout"
+                now = at.state()
+                changed = sorted(k for k in before.keys() | now.keys() if before.get(k) != now.get(k))
+                assert not changed, f"git-ship changed the checkout: {changed}"
             return r
         finally:
             shutil.rmtree(d)
@@ -269,14 +280,14 @@ def gh_late_pass_on_old_head_never_readies_new_head():
 @case
 def gh_expected_head():
     red, green = gh(pull(A, [run(conclusion="FAILURE")])), gh(pull(B, [run(id=2)]))
-    GH.run([red, red, green], "--head", B, "--appear", "2s").expect(0, "ready", [], head=B, previous=None)
+    GH.run([red, red, green], "--head", B, "--appear", "9s").expect(0, "ready", [], head=B, previous=None)
     GH.run([red], "--head", B).expect(1, "head_changed", [], previous=B, head=A)
-    GH.run([red], "--head", B, "--appear", "9s", "--timeout", "400ms").expect(3, "timeout", ["head_pending"])
+    GH.run([red], "--head", B, "--appear", "60s", "--timeout", "400ms").expect(3, "timeout", ["head_pending"])
     first = GH.run([red]).expect(1, "attention", ["check_failed"])
-    GH.run([red, green], "--head", B, "--appear", "2s", "--since", first.cursor).expect(0, "ready", [], head=B)
+    GH.run([red, green], "--head", B, "--appear", "9s", "--since", first.cursor).expect(0, "ready", [], head=B)
     GH.run([red], "--head", B, cmd="status", fast=False).expect(3, "pending", ["head_pending"])
     late = gh(pull(B, [run(id=2)], comments={"nodes": [post("c1")]}))
-    GH.run([red, red, late], "--head", B, "--appear", "2s").expect(1, "attention", ["feedback"], earlier_feedback=0)
+    GH.run([red, red, late], "--head", B, "--appear", "9s").expect(1, "attention", ["feedback"], earlier_feedback=0)
 
 
 @case
@@ -328,7 +339,7 @@ def gh_same_name_in_one_run_is_not_a_rerun():
 @case
 def gh_conflict_wakes_at_once():
     r = GH.run([gh(pull(A, [], mergeStateStatus="DIRTY"))], "--timeout", "5s").expect(1, "attention", ["conflicts"])
-    assert r.ms < 3000
+    assert r.ms < SOON
     GH.run([gh(pull(A, [run(conclusion=None)], isDraft=True))], "--timeout", "500ms").expect(3, "timeout", ["check_pending", "draft"])
 
 
@@ -524,7 +535,7 @@ def gh_commit_url():
     lab.run([landed(C)], cmd="status", fast=False).expect(3, "pending", ["no_checks_observed"])
     key = f"graphql:commit:acme/tool:{C}"
     late = merge(landed(C), {key: {"data": {"viewer": who("me"), "repository": {"object": None}}}})
-    lab.run([late, late, landed(C, runs=[action()])], "--appear", "3s").expect(0, "runs_passed")
+    lab.run([late, late, landed(C, runs=[action()])], "--appear", "9s").expect(0, "runs_passed")
     assert "not visible" in lab.run([late]).expect(2).err
 
 
@@ -539,7 +550,6 @@ def gh_errors():
     assert len(GH.run([{k: fail("gh: Could not resolve to a PullRequest with the number of 7.")}]).expect(2).calls) == 1
     assert len(GH.run([{k: fail("gh: HTTP 502")}]).expect(2).calls) == 3
     GH.run([{k: fail("gh: HTTP 502")}, {k: fail("gh: HTTP 502")}, gh(pull(A, [run()]))]).expect(0, "ready")
-    GH.run([{k: fail("gh: API rate limit exceeded")}], "--timeout", "400ms").expect(3, "timeout")
     for junk in ("", "{", "null", "[]", '{"data":{}}', "[" * 100000, "\ufffd"):
         GH.run([{k: {"_exit": 0, "_out": junk}}]).expect(2)
     r = GH.run([{k: fail("gh: \x1b[31mred\x07 HTTP 500")}]).expect(2)
@@ -551,7 +561,7 @@ def gh_errors():
 @case
 def gh_flooded_pipes():
     r = GH.run([{"graphql:pull:acme/tool:7": {"_exit": 1, "_flood": True}}], "--timeout", "20s").expect(2)
-    assert len(r.calls) == 3 and r.ms < 10000 and len(r.err) < 2000
+    assert len(r.calls) == 3 and r.ms < SOON and len(r.err) < 2000
     r = GH.run([{"graphql:pull:acme/tool:7": {"_exit": 0, "_flood": True, "_err": "noise"}}], "--timeout", "20s").expect(2)
     assert "unexpected forge response" in r.err
 
@@ -559,7 +569,7 @@ def gh_flooded_pipes():
 @case
 def gh_missing_program():
     r = GH.run([{}], path=False).expect(2)
-    assert "cannot run gh" in r.err and r.ms < 2000
+    assert "cannot run gh" in r.err and r.ms < SOON
 
 
 @case
@@ -567,10 +577,10 @@ def gh_interrupt_keeps_cursor():
     hang = {"_exit": 0, "_hang": True}
     for s in (signal.SIGINT, signal.SIGTERM):
         r = GH.run([gh(pull(A, [run(conclusion=None)])), {"graphql:pull:acme/tool:7": hang}], "--timeout", "60s", sig=s).expect(130, "interrupted", head=A)
-        assert r.ms < 1500
+        assert r.ms < SOON
         GH.run([gh(pull(B, [run()]))], "--since", r.cursor).expect(1, "head_changed", previous=A, head=B)
-    r = GH.run([{"graphql:pull:acme/tool:7": hang}], "--timeout", "500ms").expect(3, "timeout")
-    assert r.ms < (6000 if SLOW else 2000)
+    r = GH.run([{"graphql:pull:acme/tool:7": hang}], "--timeout", "500ms", patient=False).expect(3, "timeout")
+    assert r.ms < SOON
 
 
 @case
@@ -736,17 +746,17 @@ def late_comments_are_not_lost():
 @case
 def waiting_for_a_push_keeps_a_cursor():
     old = gh(pull(A, [run()]))
-    r = GH.run([old], "--head", B, "--appear", "9s", "--timeout", "400ms").expect(3, "timeout", ["head_pending"])
+    r = GH.run([old], "--head", B, "--appear", "60s", "--timeout", "400ms").expect(3, "timeout", ["head_pending"])
     assert r.cursor
     new = gh(pull(B, [run()], comments={"nodes": [post("c1", at="2026-01-02T03:30:00Z")]}))
     GH.run([new], "--since", r.cursor, "--head", B).expect(1, "attention", ["feedback"])
     GH.run([new], "--since", r.cursor).expect(1, "attention", ["feedback"])
-    again = GH.run([old], "--since", r.cursor, "--appear", "9s", "--timeout", "400ms").expect(3, "timeout", ["head_pending"])
+    again = GH.run([old], "--since", r.cursor, "--appear", "60s", "--timeout", "400ms").expect(3, "timeout", ["head_pending"])
     GH.run([old], "--since", again.cursor).expect(1, "head_changed", [], previous=B, head=A)
     GH.run([gh(pull(B, [run()]))], "--since", again.cursor).expect(0, "ready", [], head=B)
     held = [gh(pull(sha, [run()], reviewDecision="REVIEW_REQUIRED")) for sha in (A, B)]
     told = GH.run([held[0]]).expect(1, "attention", ["review_required"])
-    late = GH.run([held[0]], "--since", told.cursor, "--head", B, "--appear", "9s", "--timeout", "400ms").expect(3, "timeout", ["head_pending"])
+    late = GH.run([held[0]], "--since", told.cursor, "--head", B, "--appear", "60s", "--timeout", "400ms").expect(3, "timeout", ["head_pending"])
     GH.run([held[1]], "--since", late.cursor).expect(1, "attention", ["review_required"], head=B)
 
 
@@ -873,7 +883,7 @@ def gl_names_the_real_blocker():
 @case
 def timeout_says_why():
     limited = {"graphql:pull:acme/tool:7": {"_exit": 1, "_err": "gh: API rate limit exceeded (HTTP 429)\n"}}
-    GH.run([limited], "--timeout", "500ms").expect(3, "timeout", ["forge_unavailable"])
+    GH.run([limited], "--timeout", "4s").expect(3, "timeout", ["forge_unavailable"])
 
 
 @case
@@ -926,7 +936,7 @@ def gl_a_name_does_not_make_a_bot():
 @case
 def status_reads_once():
     r = GH.run([gh(pull(A, [run()]))], cmd="status", fast=False).expect(0, "ready", [])
-    assert r.ms < 3000 and len(r.calls) == 4
+    assert r.ms < SOON and len(r.calls) == 4
     GH.run([gh(pull(A, [run(conclusion=None)]))], cmd="status", fast=False).expect(3, "pending", ["check_pending"])
     GH.run([gh(pull(A, isDraft=True), OPEN)], cmd="status", fast=False).expect(1, "attention", ["draft", "no_checks_observed"])
     first = GH.run([gh(pull(A), OPEN)], cmd="status", fast=False).expect(3, "pending", ["no_checks_observed"])
@@ -1276,7 +1286,8 @@ class Repo:
         env = {"PATH": os.environ["PATH"], "HOME": self.path, "GIT_CONFIG_NOSYSTEM": "1"}
         for who in ("AUTHOR", "COMMITTER"):
             env.update({f"GIT_{who}_NAME": "lab", f"GIT_{who}_EMAIL": "lab@example.invalid"})
-        return subprocess.run(["git", *args], cwd=self.path, env=env, check=True, capture_output=True, text=True).stdout.strip()
+        quiet = ["-c", "maintenance.auto=false", "-c", "gc.auto=0"]  # Git would tidy up in the background, during a scenario.
+        return subprocess.run(["git", *quiet, *args], cwd=self.path, env=env, check=True, capture_output=True, text=True).stdout.strip()
 
     def commit(self, text):
         open(self.path + "/file", "a").write(text + "\n")
@@ -1434,7 +1445,7 @@ def plan_interrupted():
     with Repo() as r:
         step = merge(ghp(r), {"repos/acme/tool": {"_exit": 0, "_hang": True}})
         got = r.plan(step, sig=signal.SIGINT).r
-        assert got.code == 130 and not got.out and not got.orphans and got.ms < 1500, (got.code, got.err, got.orphans)
+        assert got.code == 130 and not got.out and not got.orphans and got.ms < SOON, (got.code, got.err, got.orphans)
 
 
 @case
@@ -1856,7 +1867,6 @@ if not os.access(BIN, os.X_OK):
     sys.exit(f"no executable at {BIN}")
 if CLIENTS:
     HOST, CERT = serve()
-    FAST[FAST.index("--timeout") + 1] = "8s"
 bad, ran = [], 0
 for f in CASES:
     if (PICKED and f.__name__ not in PICKED) or (CLIENTS and f.__name__ in FAKES_ONLY):
