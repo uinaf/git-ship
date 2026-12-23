@@ -27,6 +27,16 @@ pub fn ForgeKind.program(f: ForgeKind) -> str {
     match f { .GitHub => "gh", .GitLab => "glab" }
 }
 
+pub fn Target.url(t: Target) -> str {
+    let kind = match (t.forge, t.subject) {
+        (.GitHub, .Change(_)) => "pull"
+        (.GitLab, .Change(_)) => "-/merge_requests"
+        (.GitHub, .Commit(_)) => "commit"
+        (.GitLab, .Commit(_)) => "-/commit"
+    }
+    "https://${t.host}/${t.project}/$kind/${t.key()}"
+}
+
 pub fn Target.key(t: Target) -> str {
     match t.subject {
         .Change(number) => "$number"

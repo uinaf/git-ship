@@ -26,16 +26,18 @@ pub struct Caller {
     pub host: str
     pub env: Vec<str>
     pub deadline: u64
+    /// How often to ask before giving up. `watch` has its own rhythm.
+    pub tries: u64 = 1
 }
 
 pub layer Client.Cli(c: view Caller, w: view std.sys.SignalWatcher): Client needs { std.sys.Process, std.sys.Clock, std.sys.Signals } {
     fn get(path: str) -> std.bytes.Bytes fails { ReadError } {
         if !is_plain_path(path) { fail .Fatal("refused to read an unusual path") }
-        call_client(c, ["api", "--hostname", c.host.clone(), path.clone()], w) catch { e => fail classify(e) }
+        ask(c, ["api", "--hostname", c.host.clone(), path.clone()], w)?
     }
     fn page(path: str) -> std.bytes.Bytes fails { ReadError } {
         if !is_plain_path(path) { fail .Fatal("refused to read an unusual path") }
-        call_client(c, ["api", "--hostname", c.host.clone(), "-i", path.clone()], w) catch { e => fail classify(e) }
+        ask(c, ["api", "--hostname", c.host.clone(), "-i", path.clone()], w)?
     }
     fn query(text: str, vars: Vec<str>) -> std.bytes.Bytes fails { ReadError } {
         if !text.starts_with("query(") { fail .Fatal("refused to send anything but a query") }
@@ -44,8 +46,26 @@ pub layer Client.Cli(c: view Caller, w: view std.sys.SignalWatcher): Client need
             all.push(if v.starts_with("number=") { "-F" } else { "-f" })
             all.push(v.clone())
         }
-        call_client(c, all, w) catch { e => fail classify(e) }
+        ask(c, all, w)?
     }
+}
+
+const TRY_AGAIN_NS: u64 = 1_000_000_000
+
+priv fn ask(c: Caller, args: Vec<str>, w: std.sys.SignalWatcher) -> std.bytes.Bytes needs { std.sys.Process, std.sys.Clock, std.sys.Signals } fails { ReadError } {
+    for left in 1..c.tries {
+        let result = try call_client(c, args, w)
+        match move result {
+            .Ok(out) => return out
+            .Err(e) => {
+                let why = classify(e)
+                if !(why is .Transient(_)) { fail why }
+                let woken = std.sys.Signals.wait(w, .Some(TRY_AGAIN_NS)) catch { e => fail .Fatal("cannot wait for signals: $e") }
+                if woken is .Some(_) { fail .Cancelled }
+            }
+        }
+    }
+    call_client(c, args, w) catch { e => fail classify(e) }
 }
 
 priv fn call_client(c: Caller, args: Vec<str>, w: std.sys.SignalWatcher) -> std.bytes.Bytes needs { std.sys.Process, std.sys.Clock, std.sys.Signals } fails { CallError } {

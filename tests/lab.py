@@ -502,7 +502,7 @@ def gh_merge_follows_landed_commit():
     go(action()).expect(0, "runs_passed", [], landed=M, head=A)
     go(action(conclusion="failure")).expect(1, "runs_failed", ["check_failed"], landed=M)
     go(action(1, "failure"), action(2)).expect(0, "runs_passed")
-    go(action(1, "failure", branch="v1"), action(2)).expect(1, "runs_failed")
+    go(action(1, "failure", branch="v1"), action(2)).expect(0, "runs_passed")
     go(action(1, "failure", "pull_request"), action(2, "failure", "schedule")).expect(0, "no_runs_observed")
     go(action(), action(2, "failure", "issues", wf=2), merge(action(3, "failure", "dynamic", wf=3), {"path": "dynamic/dependabot/dependabot-updates"})).expect(0, "runs_passed")
     go(action(), merge(action(3, "failure", "dynamic", wf=3), {"path": "dynamic/pages/pages-build-deployment"})).expect(1, "runs_failed")
@@ -749,7 +749,8 @@ def gl_reviews_and_feedback():
     assert r.json["reasons"][0]["url"].endswith("#note_1")
     policy = gl(pipe("running"), [job(status="running")], "security_policy_violations", discussions=[talk(1)])
     GL.run([busy(), policy]).expect(1, "attention", ["feedback", "merge_blocked"])
-    GL.run([busy(), busy(talk(2, body="approved this merge request", system=True))]).expect(1, "attention", ["feedback"])
+    GL.run([busy(), busy(talk(2, body="requested changes", system=True))]).expect(1, "attention", ["feedback"])
+    GL.run([busy(), gl(discussions=[talk(2, body="approved this merge request", system=True)])]).expect(0, "ready", [])
     GL.run([busy(), busy(talk(5, "project_9_bot_ab12"))]).expect(1, "attention", ["feedback"])
     r = GL.run([busy(), gl(discussions=[talk(6, "fake-bot"), talk(7, "human-bot")])]).expect(0, "ready", [])
     assert len(r.json["unread"]) == 2
@@ -950,7 +951,7 @@ def watch_finds_the_change_for_this_branch():
         assert "not on a branch" in GH.run([{}], url="", at=r).expect(2).err
     with Repo("https://gitlab.com/group/sub/tool.git") as r:
         found = lambda *all: merge(gl(), {P: {"id": 11, "web_url": "x"}, P + "/merge_requests?source_branch=topic&scope=all": list(all)})
-        mine = {"iid": 5, "state": "opened", "web_url": GL.url, "sha": A, "source_project_id": 11}
+        mine = {"iid": 5, "state": "opened", "web_url": GL.url, "sha": A, "source_project_id": 11, "target_branch": "main"}
         GL.run([found({**mine, "iid": 4, "source_project_id": 99}, mine)], url="", at=r).expect(0, "ready", [])
 
 
@@ -958,7 +959,7 @@ def watch_finds_the_change_for_this_branch():
 def plan_says_what_comes_next():
     with Repo() as r:
         got = r.plan(ghp(r)).expect(0, "direct").json
-        assert got["next"] == [f"git push origin {r.head}:refs/heads/main", f"git ship watch https://github.com/acme/tool/commit/{r.head}"], got["next"]
+        assert got["next"] == [f"git push origin {r.head}:refs/heads/main", f"git ship watch https://github.com/acme/tool/commit/{r.head} --branch main"], got["next"]
         need = ghp(r, rules=[{"type": "pull_request", "parameters": {}}])
         assert r.plan(need).expect(0, "request").json["next"] == ["git push -u origin topic", "gh pr create --base main", "git ship watch"]
         got = r.plan(merge(need, {FROM: [opened(sha=r.head)]})).json
@@ -1229,8 +1230,8 @@ NEED = rules(("verify", 15368))
 FROM = "repos/acme/tool/pulls?head=acme:topic&state=all&sort=created&direction=desc"
 
 
-def opened(number=7, sha=A, state="open"):
-    return {"number": number, "state": state, "html_url": f"https://github.com/acme/tool/pull/{number}", "head": {"sha": sha}}
+def opened(number=7, sha=A, state="open", **kw):
+    return {**kw, "number": number, "state": state, "html_url": f"https://github.com/acme/tool/pull/{number}", "head": {"sha": sha}, "base": {"ref": "main"}}
 
 
 @case
@@ -1518,7 +1519,7 @@ def glp(repo, *pipes, tip=None, protected=None, level=40, can_push=True, known=T
     out = {P: {"web_url": "https://gitlab.com/group/sub/tool", "default_branch": "main", "archived": False, "merge_trains_enabled": False, "merge_pipelines_enabled": False, "only_allow_merge_if_pipeline_succeeds": False, **project},
            P + "/repository/branches/main": {"name": "main", "commit": {"id": tip}, "protected": protected is not None, "can_push": can_push},
            "user": {"id": 9, "username": "me"}, P + "/push_rule": None if level and level >= 40 else {"_exit": 1, "_err": "glab: 403 Forbidden (HTTP 403)"}, P + "/members/all": [], P + "/members/all/9": {"id": 9, "username": "me", "access_level": level} if level else GL_ABSENT,
-           f"{P}/repository/commits/{tip}": {"id": tip}, q(tip) + "&ref=main": [pipe("success", 90, tip, "push", "main")], P + "/pipelines/90/bridges": [], P + "/approval_rules": [],
+           f"{P}/repository/commits/{tip}": {"id": tip}, q(tip) + "&ref=main": [pipe("success", 90, tip, "push", "main")], **{f"{P}/pipelines/{x['id']}/bridges": [] for x in pipes}, P + "/pipelines/90/bridges": [], P + "/approval_rules": [],
            f"{P}/repository/commits/{repo.head}": {"id": repo.head} if known else GL_ABSENT, q(repo.head): list(pipes)}
     out[P + "/merge_requests?source_branch=topic&scope=all"] = []
     if protected is not None:
@@ -1572,7 +1573,161 @@ def plan_gitlab_pipelines():
         got = r.plan(glp(r, only_allow_merge_if_pipeline_succeeds=None)).expect(0, "request", direct=["requirements_unknown"])
 
 
-FAKES_ONLY = {"gl_malformed_input", "gh_flooded_pipes", "plan_interrupted", "plan_race_with_a_peer", "leftovers_after_a_merge", "plan_ambiguous_remote", "plan_reads_remote_urls", "plan_preferences_only_tighten", "plan_keeps_work_after_landing", "plan_usage_and_errors", "gh_errors", "gh_missing_program", "gh_interrupt_keeps_cursor", "cursors_are_scoped", "enterprise_host_and_tokens", "a_link_never_reaches_a_new_host", "custom_command", "gl_hostile_shas", "gl_self_hosted_tokens", "status_reads_once", "text_output", "bad_usage", "skill_and_help", "man_page_matches_help", "every_code_is_explained", "watch_finds_the_change_for_this_branch", "plan_says_what_comes_next", "resume_waits_for_news", "timeout_says_why", "gh_long_watch_reads_rules_once"}
+@case
+def landed_failure_is_not_hidden():
+    done = {"graphql:pull:acme/tool:7": pull(A, state="MERGED", mergeCommit={"oid": M})}
+    r = GH.run([merge(done, landed(M, runs=[action(1, "failure"), action(2, None, wf=2)]))]).expect(1, "runs_failed", ["check_failed", "check_pending"])
+    GH.run([merge(done, landed(M, runs=[action(1, "failure"), action(2, None, wf=2)]))], cmd="status", fast=False).expect(1, "runs_failed", ["check_failed", "check_pending"])
+
+
+@case
+def landing_ignores_other_branches():
+    done = {"graphql:pull:acme/tool:7": pull(A, state="MERGED", mergeCommit={"oid": M})}
+    GH.run([merge(done, landed(M, runs=[action(branch="topic")]))]).expect(0, "no_runs_observed")
+    url = f"https://github.com/acme/tool/commit/{M}"
+    early = landed(M, [run(conclusion="SUCCESS")], [action(event="pull_request", branch="topic"), action(2, branch="topic")])
+    GH.run([early], url=url).expect(0, "runs_passed", [])
+    lab = Lab("gh", "github.com", url, ["graphql:commit:acme/tool:" + M])
+    lab.run([early], "--branch", "main").expect(0, "no_runs_observed")
+    lab.run([early, landed(M, runs=[action(3, "failure")])], "--branch", "main", "--appear", "9s").expect(1, "runs_failed", ["check_failed"])
+    other = landed(M, runs=[action(1), action(2, "failure", event="workflow_run", wf=2, branch="topic")])
+    lab.run([other], "--branch", "main").expect(0, "runs_passed", [])
+    GH.run([{}], "--branch", "main").expect(2)
+
+
+@case
+def gh_who_can_push_is_trusted():
+    review = lambda push: {"nodes": [post("r1", "hidden-member", "CONTRIBUTOR", state="COMMENTED", authorCanPushToRepository=push)]}
+    said = {"comments": {"nodes": [post("c1", "hidden-member", "CONTRIBUTOR")]}}
+    busy = gh(pull(A, [run(conclusion=None)]))
+    GH.run([busy, gh(pull(A, [run()], reviews=review(True), **said))]).expect(1, "attention", ["feedback", "feedback"])
+    GH.run([busy, gh(pull(A, [run()], reviews=review(False), **said))]).expect(0, "ready", [])
+    approved = lambda push: gh(pull(A, [run()], reviewDecision="APPROVED", latestOpinionatedReviews={"nodes": [post("r2", "hidden-member", "CONTRIBUTOR", state="APPROVED", commit={"oid": A}, authorCanPushToRepository=push)]}))
+    GH.run([approved(True)]).expect(0, "ready", [])
+    GH.run([approved(False)]).expect(1, "attention", ["approval_outdated"])
+
+
+@case
+def gl_child_pipelines_have_an_end():
+    kids = {f"projects/11/pipelines/{n}/bridges": [bridge(f"c{n + 1}", child("success", n + 1))] for n in range(70, 140)}
+    r = GL.run([gl(**kids)]).expect(2)
+    assert "more child pipelines" in r.err
+
+
+@case
+def plan_matches_the_base():
+    with Repo() as r:
+        need = ghp(r, rules=[{"type": "pull_request", "parameters": {}}])
+        other = {**opened(8, r.head), "base": {"ref": "release"}}
+        got = r.plan(merge(need, {FROM: [other]})).expect(0, "request").json
+        assert got["change"] is None and got["next"][0] == "git push -u origin topic"
+        got = r.plan(merge(need, {FROM: [other, opened(7, r.head)]})).json
+        assert got["change"] == "https://github.com/acme/tool/pull/7"
+        both = merge(gh(pull(A, [run()])), {FROM: [other, opened()]})
+        assert "several open" in GH.run([both], url="", at=r).expect(2).err
+        r.git("remote", "add", "other", "https://github.com/else/tool")
+        got = r.plan(need, "--remote", "origin").json["next"]
+        assert got[1:] == ["gh pr create -R github.com/acme/tool --head topic --base main", "git ship watch --remote origin"], got
+
+
+@case
+def plan_gitlab_newest_pipeline_counts():
+    with Repo("https://gitlab.com/group/sub/tool.git") as r:
+        strict = {"only_allow_merge_if_pipeline_succeeds": True, "can_push": True}
+        old, new = pipe("success", 80, r.head, "push", "topic"), pipe("skipped", 81, r.head, "push", "topic")
+        r.plan(glp(r, old, **strict)).expect(0, "verified_fast_forward")
+        r.plan(glp(r, new, old, **strict)).expect(0, "request")
+        red = {P + "/pipelines/80/bridges": [bridge("child", child("failed", 95))], P + "/pipelines/95/bridges": []}
+        r.plan(merge(glp(r, old, **strict), red)).expect(0, "request")
+        got = r.plan(glp(r, can_push=False, protected=[guard("main", 40)], level=30)).expect(0, "request").json
+        assert got["next"][0] == "git push -u origin topic", got["next"]
+
+
+@case
+def an_outage_is_waited_out():
+    down = {"graphql:pull:acme/tool:7": {"_exit": 1, "_err": "gh: HTTP 502"}}
+    busy = gh(pull(A, [run(conclusion=None)]))
+    GH.run([busy] + [down] * 6 + [gh(pull(A, [run()]))]).expect(0, "ready", [])
+    r = GH.run([busy, down], "--timeout", "900ms").expect(3, "timeout", ["check_pending", "forge_unavailable"])
+    assert r.cursor
+    gone = {"graphql:pull:acme/tool:7": {"_exit": 1, "_err": "gh: Bad credentials (HTTP 401)"}}
+    assert "resume with --since v1." in GH.run([busy, gone]).expect(2).err
+
+
+@case
+def warnings_do_not_hide_the_error():
+    k = "graphql:pull:acme/tool:7"
+    r = GH.run([{k: {"_exit": 1, "_err": "Warning: two config files found\ngh: Bad credentials (HTTP 401)\n"}}]).expect(2)
+    assert len(r.calls) == 1 and "not signed in" in r.err
+
+
+@case
+def approvals_do_not_wake():
+    busy = gh(pull(A, [run(conclusion=None)]))
+    for body, want in (("", []), ("<!-- marker -->\n", []), ("Fix the typo first", ["feedback"])):
+        done = gh(pull(A, [run()], reviews={"nodes": [post("r1", state="APPROVED", body=body)]}))
+        GH.run([busy, done]).expect(1 if want else 0, "attention" if want else "ready", want)
+
+
+@case
+def gh_required_workflow_is_waited_for():
+    held = lambda c: gh(pull(A, [run(), run("policy", c, id=2)], mergeStateStatus="CLEAN" if c else "BLOCKED"))
+    GH.run([held(None), held(None), held("SUCCESS")]).expect(0, "ready", [])
+    GH.run([gh(pull(A, [run(), {**run("deploy", None, id=2), "status": "WAITING"}]))]).expect(0, "ready", ["manual_action"])
+
+
+@case
+def landing_skips_agents_and_names_cancelled_runs():
+    done = {"graphql:pull:acme/tool:7": pull(A, state="MERGED", mergeCommit={"oid": M})}
+    agent = {**action(2, "failure", event="dynamic", wf=2), "path": "dynamic/copilot-swe-agent/copilot"}
+    GH.run([merge(done, landed(M, runs=[action(), agent]))]).expect(0, "runs_passed", [])
+    r = GH.run([merge(done, landed(M, runs=[action(conclusion="cancelled")]))]).expect(1, "runs_failed")
+    assert r.json["reasons"][0]["detail"] == "deploy (cancelled)"
+
+
+@case
+def a_renamed_project_keeps_its_cursor():
+    moved = pull(A, [run()])
+    moved["data"]["repository"]["pullRequest"]["url"] = "https://github.com/new/name/pull/7"
+    assert GH.run([gh(moved)]).expect(0, "ready", []).json["url"] == GH.url
+    r = GH.run([gh(pull(A, [run()]))]).expect(0, "ready", [])
+    lab = Lab("gh", "github.com", GH.url.replace("acme/tool", "Acme/Tool"), ["graphql:pull:Acme/Tool:7"])
+    other = {k.replace("acme/tool", "Acme/Tool"): v for k, v in gh(pull(A, [run()])).items()}
+    lab.run([other], "--since", r.cursor).expect(0, "ready", [])
+
+
+@case
+def plan_knows_a_merged_request():
+    with Repo() as r:
+        ask = [{"type": "pull_request", "parameters": {}}]
+        need = ghp(r, rules=ask)
+        got = r.plan(merge(need, {FROM: [opened(7, r.head, "closed", merged_at=T0)]})).expect(0, "nothing_to_land").json
+        assert got["change"] == "https://github.com/acme/tool/pull/7" and got["next"] == []
+        assert r.plan(merge(need, {FROM: [opened(7, B, "closed", merged_at=T0)]})).expect(0, "request").json["change"] is None
+        fork = merge(ghp(r, rules=ask, parent={"full_name": "up/tool"}), {FROM.replace("acme/tool", "up/tool"): []})
+        assert "gh pr create -R github.com/acme/tool --head topic --base main" in r.plan(fork).json["next"]
+        evil = {**opened(7, r.head), "html_url": "https://github.com/acme/tool/pull/7;touch${IFS}x"}
+        assert r.plan(merge(need, {FROM: [evil]})).json["next"] == []
+        flaky = r.plan(merge(need, {FROM: {"_exit": 1, "_err": "gh: HTTP 502"}})).r
+        assert len([c for c in flaky.calls if "pulls?" in c]) == 3
+        queue = merge(ghp(r, rules=[{"type": "merge_queue"}]), {"graphql:queue:acme/tool:main": {"data": {"viewer": who("me"), "repository": {"mergeQueue": None}}}})
+        r.plan(queue).expect(0, "queue")
+        r.mine("ship.https://github.com.forge", "github")
+        r.git("config", "ship.https://github.com/acme/tool.forge", "gitlab")
+        r.plan(need).expect(0, "request")
+
+
+@case
+def watch_finds_a_checked_out_fork_branch():
+    with Repo() as r:
+        r.git("branch", "-m", "local-name")
+        r.git("config", "branch.local-name.remote", "https://github.com/acme/tool.git")
+        r.git("config", "branch.local-name.merge", "refs/heads/topic")
+        here = merge(gh(pull(A, [run()])), {FROM: [opened()], FROM.replace("topic", "local-name"): [], "repos/acme/tool": {"html_url": "x", "default_branch": "main", "archived": False}})
+        GH.run([here], url="", at=r).expect(0, "ready", [])
+
+
+FAKES_ONLY = {"an_outage_is_waited_out", "warnings_do_not_hide_the_error", "a_renamed_project_keeps_its_cursor", "plan_knows_a_merged_request", "watch_finds_a_checked_out_fork_branch", "plan_matches_the_base", "landing_ignores_other_branches", "gl_malformed_input", "gh_flooded_pipes", "plan_interrupted", "plan_race_with_a_peer", "leftovers_after_a_merge", "plan_ambiguous_remote", "plan_reads_remote_urls", "plan_preferences_only_tighten", "plan_keeps_work_after_landing", "plan_usage_and_errors", "gh_errors", "gh_missing_program", "gh_interrupt_keeps_cursor", "cursors_are_scoped", "enterprise_host_and_tokens", "a_link_never_reaches_a_new_host", "custom_command", "gl_hostile_shas", "gl_self_hosted_tokens", "status_reads_once", "text_output", "bad_usage", "skill_and_help", "man_page_matches_help", "every_code_is_explained", "watch_finds_the_change_for_this_branch", "plan_says_what_comes_next", "resume_waits_for_news", "timeout_says_why", "gh_long_watch_reads_rules_once"}
 
 if not os.access(BIN, os.X_OK):
     sys.exit(f"no executable at {BIN}")

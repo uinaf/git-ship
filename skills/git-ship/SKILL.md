@@ -22,14 +22,15 @@ opens anything.
 |---|---|
 | `direct` | You may push this commit to the branch. No check is required. |
 | `verified_fast_forward` | You may push this exact commit. Its required checks already passed. |
-| `queue` | Open a request and add it to the merge queue or train. |
+| `queue` | Open a request. When it is ready, add it to the merge queue or train. |
 | `request` | Open a pull or merge request. |
 | `nothing_to_land` | The branch already has this work. |
 | `blocked` | Exit 1. Read `reasons` in each of the `routes`. |
 
 - A route says what the forge allows. The user and the repository's guide decide
   whether to take it.
-- `next` lists commands for the route. It is empty when the account can't push. `change` is the open request, if there is one.
+- `next` lists commands for the route. It stops at a watched request: ask before
+  you queue or merge. It is empty when the account can't push. `change` is the open request, if there is one.
 - For a direct route, push `head.sha` itself, without force. If the base moved,
   the forge rejects it. Plan again.
 - `checks` says `reuse`, `wait`, `run` or `fix` for each check. Only a recent pass
@@ -63,7 +64,8 @@ review, return when the checks finish. Progress goes to stderr. Stdout holds one
 | `timeout` | 3 | Still waiting on `reasons`. Resume. |
 | `interrupted` | 130 | Resume. |
 
-Exit 2 means a usage, setup or sign-in error. Stderr explains it.
+Exit 2 means a usage, setup, sign-in or client error. Stderr explains it, and
+prints the cursor to resume with if there is one.
 
 ## Resume
 
@@ -72,11 +74,12 @@ git ship watch <url> --since <cursor> --json
 ```
 
 Take `cursor` from the last report. The next run stays quiet about what that
-report already named, and returns when something new happens. So if only a person
+report already named, and returns when something new happens. A change that is
+still ready answers `ready` again. So if only a person
 can act, such as a reviewer, tell the user and resume. The first watch treats
 existing comments as read and counts them in `earlier_feedback`.
 
-After a merge, `leftovers` lists the branch (`local_branch`, `remote_branch`) and
+After a merge whose runs passed, `leftovers` lists the branch (`local_branch`, `remote_branch`) and
 each `worktree` the change left behind. Remove only the ones this task created.
 
 `git ship status --json` reads once. It exits 3 with `pending` while checks run,

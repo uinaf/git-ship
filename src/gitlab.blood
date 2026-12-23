@@ -185,15 +185,18 @@ priv fn is_bot(u: GlUser) -> bool needs { Client } fails { ReadError } {
 
 priv fn is_review_note(body: str) -> bool {
     let text = body.ascii_lower_str()
-    text.starts_with("approved") || text.starts_with("unapproved") || text.starts_with("requested changes")
+    text.starts_with("unapproved") || text.starts_with("requested changes")
 }
+
+const CHILD_LIMIT: u64 = 50
 
 /// Jobs that start other pipelines. A child pipeline can fail while its parent passes.
 priv fn children(project: str, own: Option<u64>, pipeline: u64, sha: str) -> Vec<Check> needs { Client } fails { ReadError } {
     let out: Vec<Check> = []
     let queue: Vec<u64> = [pipeline]
     let at: u64 = 0
-    while at < queue.len() && at < 20 {
+    while at < queue.len() {
+        if at == CHILD_LIMIT { fail .Fatal("there are more child pipelines than git-ship reads") }
         let bridges = match (try client_list<GlBridge>("$project/pipelines/${queue[at]}/bridges")) {
             .Ok(all) => all.clone()
             .Err(.Denied(why)) => { if is_absent(why) { fail .Transient("a pipeline went away while reading") } else { fail .Denied(why.clone()) } }
@@ -392,17 +395,22 @@ pub fn gitlab_merge(t: Target, number: u64, mut people: GlPeople, rules: Vec<Bot
 }
 
 @derive(std.Json)
-struct GlMergeHead { iid: u64, state: str, web_url: str, sha: Option<str>, source_project_id: Option<u64> }
+struct GlMergeHead { iid: u64, state: str, web_url: str, sha: Option<str>, source_project_id: Option<u64>, target_branch: str }
 
 /// Looks for the change here, then in the project that this one was forked from.
-pub fn gitlab_change_from(t: Target, branch: str, sha: str) -> Option<Change> needs { Client } fails { ReadError } {
+pub fn gitlab_change_from(t: Target, branch: str, sha: str, base: Option<str>) -> Option<Change> needs { Client } fails { ReadError } {
     let p = client_get<GlProject>("projects/${encoded(t.project)}")?
     let places: Vec<str> = [t.project.clone()]
     if p.forked_from_project is .Some(up) { places.push(up.path_with_namespace.clone()) }
     for place in places {
-        let all = [m.clone() for m in client_get<Vec<GlMergeHead>>("projects/${encoded(place)}/merge_requests?source_branch=${encoded(branch)}&scope=all")? if p.id.is_none() || m.source_project_id == p.id]
-        for m in all { if m.state == "opened" { return .Some(Change { project: place.clone(), number: m.iid, url: m.web_url.clone(), head: m.sha.clone() ?? "", open: true }) } }
-        for m in all { if (m.sha.clone() ?? "") == sha { return .Some(Change { project: place.clone(), number: m.iid, url: m.web_url.clone(), head: sha.clone(), open: false }) } }
+        let all: Vec<OpenedFrom> = []
+        for m in client_list<GlMergeHead>("projects/${encoded(place)}/merge_requests?source_branch=${encoded(branch)}&scope=all")? {
+            if p.id.is_some() && m.source_project_id != p.id { continue }
+            let change = Change { project: place.clone(), number: m.iid, url: m.web_url.clone(), head: m.sha.clone() ?? "", open: m.state == "opened", merged: m.state == "merged" }
+            all.push(OpenedFrom { change, base: m.target_branch.clone() })
+        }
+        let found = pick_change(all, sha, base)?
+        if found.is_some() { return found }
     }
     .None
 }
@@ -420,15 +428,18 @@ pub fn gitlab_commit(t: Target, sha: str, branch: Option<str>, viewer: str) -> S
     if branch is .Some(name) { query = "$query&ref=${encoded(name)}" }
     let found: Vec<Latest> = []
     let own: Option<u64> = .None
+    let skipped: Vec<u64> = []
     for p in client_list<GlPipeline>(query)? {
         let source: str = p.source.clone() ?? ""
-        if p.sha != sha || source == "schedule" || p.status == "skipped" { continue }
+        if p.sha != sha || source == "schedule" { continue }
+        if p.status == "skipped" { skipped.push(p.id) }
         if branch.is_some() && (source == "web" || source == "merge_request_event") { continue }
         let check = Check { name: "pipeline ${p.id}", sha: sha.clone(), state: gitlab_state(p.status, false), url: p.web_url.clone() }
         keep_newest(mut found, Latest { key: "$source\n${p.branch.clone() ?? ""}", run: p.id, check })
         own = p.project_id
     }
     for f in found {
+        if skipped.contains(f.run) { continue }
         snap.checks.push(f.check.clone())
         for c in children(project, own, f.run, sha)? { if !c.optional { snap.checks.push(c.clone()) } }
     }
@@ -556,6 +567,7 @@ pub fn gitlab_landing(t: Target, branch: Option<str>) -> Landing needs { Client 
         out.required = .Some(if needed { [Rule { name: PIPELINE, producer: .None }] } else { [] })
     }
     let role = gitlab_role(t)?
+    out.can_branch = role.level >= 30
     if b.protected { protected_barriers(t, role, mut out)? } else { out.can_merge = role.level >= 30 }
     push_rule_barriers(t, role, mut out)?
     approval_barriers(t, role, mut out)?
@@ -572,13 +584,24 @@ pub fn gitlab_evidence(t: Target, sha: str) -> Option<Vec<Check>> needs { Client
         .Err(e) => fail e
     }
     let found: Vec<Latest> = []
+    let own: Option<u64> = .None
+    let skipped: Vec<u64> = []
     for p in client_list<GlPipeline>("$project/pipelines?sha=$sha")? {
         let source: str = p.source.clone() ?? ""
-        if p.sha != sha || p.status == "skipped" { continue }
+        if p.sha != sha { continue }
+        if p.status == "skipped" { skipped.push(p.id) }
+        own = p.project_id
         let check = Check { name: PIPELINE, sha: sha.clone(), state: gitlab_state(p.status, false), eligible: source != "schedule" && source != "web", url: p.web_url.clone() }
         keep_newest(mut found, Latest { key: "$source\n${p.branch.clone() ?? ""}", run: p.id, check })
     }
-    .Some([f.check.clone() for f in found])
+    let out: Vec<Check> = []
+    for f in found {
+        if skipped.contains(f.run) { continue }
+        let check = f.check.clone()
+        for c in children(project, own, f.run, sha)? { if !c.optional { check.state = combine(check.state, c.state) } }
+        out.push(check)
+    }
+    .Some(out)
 }
 
 pub layer Forge.GitLab(t: view Target, rules: view Vec<BotRule>): Forge needs { Client } {
@@ -591,6 +614,6 @@ pub layer Forge.GitLab(t: view Target, rules: view Vec<BotRule>): Forge needs { 
     }
     fn commit(sha: str, branch: Option<str>) -> Snapshot fails { ReadError } { gitlab_commit(t, sha, branch, known_people(cache)?.viewer)? }
     fn landing(branch: Option<str>) -> Landing fails { ReadError } { gitlab_landing(t, branch)? }
-    fn change_from(branch: str, sha: str) -> Option<Change> fails { ReadError } { gitlab_change_from(t, branch, sha)? }
+    fn change_from(branch: str, sha: str, base: Option<str>) -> Option<Change> fails { ReadError } { gitlab_change_from(t, branch, sha, base)? }
     fn evidence(sha: str) -> Option<Vec<Check>> fails { ReadError } { gitlab_evidence(t, sha)? }
 }

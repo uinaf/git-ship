@@ -38,7 +38,7 @@ after landing, watch
 
 next
   git push origin b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2:refs/heads/main
-  git ship watch https://github.com/acme/tool/commit/b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
+  git ship watch https://github.com/acme/tool/commit/b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2 --branch main
 ```
 
 `git ship plan` explains which routes the forge allows for the current commit,
@@ -48,16 +48,18 @@ and why it rules out the others:
 |---|---|
 | direct | Push it. No check is required. |
 | verified fast forward | Push it. The required checks passed on this exact commit. |
-| queue | Open a request and add it to the merge queue or train. |
+| queue | Open a request. When it is ready, add it to the merge queue or train. |
 | request | Open a pull or merge request. |
 | nothing to land | The branch already has this work. |
 
-For each check it says `reuse`, `wait`, `run` or `fix`.
+For each check it says `reuse`, `wait`, `run` or `fix`. `next` stops at a watched
+request. Queueing or merging it is your call.
 
 `git ship watch` returns when a check fails, someone gives feedback, the head
 moves, the change is ready, or it closes. After a merge it follows the runs on
-the landed commit, then lists the branches and worktrees that are left over.
-Resume it with the cursor it prints, and it stays quiet until there is news.
+the landed commit. If they pass, it lists the branches and worktrees that are left
+over. Resume it with the cursor it prints, and it stays quiet about blockers it
+already named. A change that is still ready answers `ready` again.
 
 git-ship only reads. It works with GitHub and GitLab, including self-hosted
 instances.
@@ -156,8 +158,11 @@ permission to merge.
   skipped GitLab pipeline is never a pass.
 - If the forge hides the rules, you get `requirements_unknown`. GitHub's free plan
   has no rules for private repositories, so none count there.
-- On GitHub, a required approval must name the current head, even if GitHub
-  still accepts an older one.
+- On GitHub, a required review needs an approval that names the current head, even
+  if GitHub still accepts an older one.
+- An approval without a comment doesn't wake `watch`.
+- An outage doesn't end a watch that has read the change once. It keeps trying
+  until the timeout.
 - A change in a merge queue, or set to merge by itself, keeps `watch` waiting. If
   the queue drops it, you get `queue_removed`.
 - `status` looks once. It can't tell "no checks" from "not started yet", so it
@@ -192,14 +197,19 @@ your settings, choose a command or silence a bot.
 
 ## Limits
 
-- On GitHub, owners, members, collaborators and bots wake it. GitHub doesn't say
-  who can write. On GitLab, it's members who can push and the project's bots.
+- On GitHub, owners, members, collaborators, reviewers who can push and bots wake
+  it. GitHub hides private membership, so a comment from a member who never
+  reviewed the change can count as an outsider's. On GitLab, it's members who can push and the project's bots.
   Comments from everyone else are listed by link under `unread`. git-ship never
   prints comment text.
 - Editing an old comment doesn't wake it.
 - Comments from the account you use are listed as `own_feedback`. Add `--own` to
   wake for them.
-- On GitHub it reads the last 100 comments and reviews.
+- On GitHub it reads the last 100 comments and reviews, and the last 50 comments
+  of each thread.
+- On GitLab, a child pipeline in another project counts by its trigger job. Use
+  `strategy: mirror` or `depend` so the job fails with it.
+- Rules are read again every five minutes, so a changed rule can take that long.
 - `gh` and `glab` don't accept a host with a port, so git-ship doesn't either.
   GitLab under a subfolder, such as `example.com/gitlab`, isn't supported.
 - `plan` skips the check for uncommitted changes in a checkout that sets its own
