@@ -675,6 +675,8 @@ def gl_child_pipelines():
     go("success", 0).expect(0, "ready", [])
     go("failed", 1).expect(1, "attention", ["check_failed"])
     go("running", 3, "--timeout", "500ms").expect(3, "timeout", ["check_pending"])
+    gone = gl(**{"projects/11/pipelines/70/bridges": [bridge("child", child("running", 71))], down: GL_ABSENT})
+    GL.run([gone, gl()]).expect(0, "ready", [])
 
 
 @case
@@ -773,6 +775,12 @@ def status_reads_once():
     r = GH.run([gh(pull(A, [run()]))], cmd="status", fast=False).expect(0, "ready", [])
     assert r.ms < 3000 and len(r.calls) == 5
     GH.run([gh(pull(A, [run(conclusion=None)]))], cmd="status", fast=False).expect(3, "pending", ["check_pending"])
+    GH.run([gh(pull(A, isDraft=True), OPEN)], cmd="status", fast=False).expect(1, "attention", ["draft", "no_checks_observed"])
+    first = GH.run([gh(pull(A), OPEN)], cmd="status", fast=False).expect(3, "pending", ["no_checks_observed"])
+    said = gh(pull(A, comments={"nodes": [post("x", "stranger", "NONE")]}), OPEN)
+    then = GH.run([said], "--since", first.cursor, cmd="status", fast=False).expect(3, "pending")
+    assert len(then.json["unread"]) == 1
+    GH.run([said], "--since", then.cursor, cmd="status", fast=False).expect(3, "pending", unread=[])
     GL.run([gl(pipe("failed"))], cmd="status", fast=False).expect(1, "attention", ["check_failed"])
 
 

@@ -188,7 +188,7 @@ priv fn draft(s: Watch, m: Memory, snap: Snapshot) -> Report {
         out.url = web_link(.Some(snap.url.clone()))
         out.head = .Some(snap.head.clone())
         out.unread = unread(m, snap, s.q.own)
-        out.cursor = .Some(encode_cursor(s.q.target, m))
+        out.cursor = .Some(encode_cursor(s.q.target, advance(m, snap)))
     }
     if snap.life is .Merged && snap.landed is .Some(sha) { out.landed = .Some(sha.clone()) }
     out
@@ -202,10 +202,9 @@ priv fn is_waiting(reasons: Vec<Reason>) -> bool {
 
 priv fn settle(mut s: Watch, snap: Snapshot, seen: str, blockers: Vec<Reason>, bots: Vec<Reason>, empty: bool, now: u64) -> bool needs { std.sys.Stdio } {
     let held = holds(mut s.hold, Finished { signature: signature(snap), empty, bots: bots.len() > 0 }, now, s.q.patience)
-    if s.q.once && empty {
+    if s.q.once && empty && blockers.is_empty() {
         s.last.outcome = .Pending
-        s.last.reasons = blockers.clone()
-        for n in snap.notes { s.last.reasons.push(n.clone()) }
+        s.last.reasons = snap.notes.clone()
         s.last.reasons.push(reason("no_checks_observed", "", .None))
         return true
     }

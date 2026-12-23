@@ -174,7 +174,12 @@ priv fn children(project: str, own: Option<u64>, pipeline: u64, sha: str) -> Vec
     let queue: Vec<u64> = [pipeline]
     let at: u64 = 0
     while at < queue.len() && at < 20 {
-        for b in client_list<GlBridge>("$project/pipelines/${queue[at]}/bridges")? {
+        let bridges = match (try client_list<GlBridge>("$project/pipelines/${queue[at]}/bridges")) {
+            .Ok(all) => all.clone()
+            .Err(.Denied(why)) => { if is_absent(why) { fail .Transient("a pipeline went away while reading") } else { fail .Denied(why.clone()) } }
+            .Err(e) => fail e
+        }
+        for b in bridges {
             if b.status == "skipped" { continue }
             let state = gitlab_state(b.status, b.allow_failure)
             if b.downstream_pipeline is .Some(child) {
