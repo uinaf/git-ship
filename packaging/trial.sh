@@ -11,6 +11,7 @@ formula=$(brew --repository "$tap")/Formula/git-ship.rb
 "$here/formula.sh" "$1" "$folder/checksums.txt" > "$formula"
 brew trust --formula "$tap/git-ship"
 brew style "$tap/git-ship"
+brew readall --os=all --arch=all "$tap"
 "$here/formula.sh" "$1" "$folder/checksums.txt" "file://$folder" |
   sed "s|^  license .*|  version \"$1\"\n&|" > "$formula"
 brew install --formula "$tap/git-ship"

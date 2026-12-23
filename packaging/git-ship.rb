@@ -1,6 +1,8 @@
 class GitShip < Formula
   desc "Plan how a change can land on GitHub or GitLab, then watch it"
   homepage "https://github.com/uinaf/git-ship"
+  url "@URL@/git-ship-@VERSION@-macos-arm64.tar.gz"
+  sha256 "@macos-arm64@"
   license "MIT"
 
   livecheck do
@@ -11,11 +13,6 @@ class GitShip < Formula
   on_macos do
     depends_on arch: :arm64
     depends_on macos: :sequoia
-
-    on_arm do
-      url "@URL@/git-ship-@VERSION@-macos-arm64.tar.gz"
-      sha256 "@macos-arm64@"
-    end
   end
 
   on_linux do
