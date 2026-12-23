@@ -68,28 +68,8 @@ set them up. It never asks for a token.
 
 ## Install
 
-With Homebrew:
-
-```sh
-brew trust --formula uinaf/tap/git-ship
-brew install uinaf/tap/git-ship
-```
-
-From an archive, checked against the release's checksums:
-
-```sh
-version=0.1.0 platform=macos-arm64   # or linux-x86_64, linux-arm64
-url=https://github.com/uinaf/git-ship/releases/download/v$version
-curl -fsSLO "$url/git-ship-$version-$platform.tar.gz" -O "$url/checksums.txt"
-shasum -a 256 --ignore-missing -c checksums.txt &&
-  tar xzf "git-ship-$version-$platform.tar.gz" &&
-  mkdir -p ~/.local/bin ~/.local/share/man/man1 &&
-  cp "git-ship-$version-$platform/git-ship" ~/.local/bin/ &&
-  cp "git-ship-$version-$platform/git-ship.1" ~/.local/share/man/man1/
-```
-
-From source, with [Blood](https://github.com/anomalyco/blood) 0.0.19 and Clang 19
-or newer:
+git-ship has no release yet. Build it with
+[Blood](https://github.com/anomalyco/blood) 0.0.19 and Clang 19 or newer:
 
 ```sh
 git clone https://github.com/uinaf/git-ship && cd git-ship
@@ -100,8 +80,8 @@ cp man/man1/git-ship.1 ~/.local/share/man/man1/
 ```
 
 With `git-ship` on your `PATH`, `git ship` works in any directory, and
-`git ship --help` opens the manual page. The archives need macOS 15 on Apple
-silicon, or Linux with glibc 2.39 or newer.
+`git ship --help` opens the manual page. Blood supports macOS 15 on Apple silicon
+and Linux with glibc.
 
 ## Use
 
