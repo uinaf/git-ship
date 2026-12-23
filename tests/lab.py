@@ -744,6 +744,10 @@ def waiting_for_a_push_keeps_a_cursor():
     again = GH.run([old], "--since", r.cursor, "--appear", "9s", "--timeout", "400ms").expect(3, "timeout", ["head_pending"])
     GH.run([old], "--since", again.cursor).expect(1, "head_changed", [], previous=B, head=A)
     GH.run([gh(pull(B, [run()]))], "--since", again.cursor).expect(0, "ready", [], head=B)
+    held = [gh(pull(sha, [run()], reviewDecision="REVIEW_REQUIRED")) for sha in (A, B)]
+    told = GH.run([held[0]]).expect(1, "attention", ["review_required"])
+    late = GH.run([held[0]], "--since", told.cursor, "--head", B, "--appear", "9s", "--timeout", "400ms").expect(3, "timeout", ["head_pending"])
+    GH.run([held[1]], "--since", late.cursor).expect(1, "attention", ["review_required"], head=B)
 
 
 @case

@@ -271,7 +271,11 @@ priv fn after_read(mut s: Watch, snap: Snapshot, now: u64, pause: u64) -> Next n
     s.started_well = true
     if lags(s.expected, snap) && (s.q.once || now - s.started < s.q.patience.appear) {
         start_memory(mut s, snap)?
-        if s.memory is .Some(m) { s.last.cursor = .Some(encode_cursor(s.q.target, Memory { head: s.expected.clone() ?? m.head.clone(), awaited: true, ..m.clone() })) }
+        if s.memory is .Some(m) {
+            let want: str = s.expected.clone() ?? m.head.clone()
+            let told: Vec<str> = if m.head == want { m.told.clone() } else { [] }
+            s.last.cursor = .Some(encode_cursor(s.q.target, Memory { head: want, awaited: true, told, ..m.clone() }))
+        }
         note("waiting for the forge to show the pushed head", mut s.shown)
         s.last.outcome = .Pending
         s.last.reasons = [reason(.HeadPending, s.expected.clone() ?? "", .Some(snap.url.clone()))]
