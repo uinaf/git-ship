@@ -19,7 +19,8 @@ git ship watch <url> --json
 
 Pass a pull request, merge request or commit URL. The command returns when
 something needs you, or after 30 minutes. Run it in the background if you can.
-Progress goes to stderr. Stdout holds one JSON object.
+After a push, add `--head "$$(git rev-parse HEAD)"`. The forge can show the old
+head for a few seconds. Progress goes to stderr. Stdout holds one JSON object.
 
 | `outcome` | Exit | Do this |
 |---|---|---|

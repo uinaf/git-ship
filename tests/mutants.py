@@ -5,6 +5,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MUTANTS = [
     ("ignore the check's SHA on GitLab", "gitlab.blood", "ours = made.parent_ids.contains(head)", "ours = true", "gl_old_pipeline_never_readies_new_head"),
     ("miss a moved head", "decide.blood", "if m.head != snap.head { return", "if false { return", "gh_late_pass_on_old_head_never_readies_new_head"),
+    ("ignore the expected head", "watch.blood", ".Some(want) => snap.life is .Open && snap.head != want", ".Some(_) => false", "gh_expected_head"),
     ("accept any app", "decide.blood", "=> want == got", "=> want == got || true", "gh_wrong_app_does_not_count"),
     ("trust hidden rules", "decide.blood", "if snap.required is .None { blockers", "if false { blockers", "gh_hidden_rules_are_unknown"),
     ("swallow feedback on push", "watch.blood", ".Some(encode_cursor(t, Memory { head: snap.head.clone(), ..m.clone() }))", ".Some(next)", "gh_push_does_not_swallow_feedback"),

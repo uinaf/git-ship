@@ -41,6 +41,7 @@ supports macOS 15 on Apple silicon and Linux with glibc.
 ```sh
 git ship watch <url>                    # wait until something needs you
 git ship watch <url> --since <cursor>   # continue from the last report
+git ship watch <url> --head <sha>       # you just pushed this commit
 git ship status <url>                   # read it once
 git ship watch <url> --json             # one JSON object on stdout
 ```

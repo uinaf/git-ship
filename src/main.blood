@@ -12,6 +12,7 @@ git-ship watches one pull request, merge request or commit. It never writes to t
 Options
   --json             print one JSON object
   --since <cursor>   continue from an earlier report
+  --head <sha>       the commit you just pushed; wait for the forge to show it
   --timeout <time>   stop waiting after this long (30m)
   --interval <time>  time between reads (30s)
   --settle <time>    how long finished checks must stay unchanged (1m)
@@ -53,6 +54,7 @@ pub fn parse_options(argv: Vec<str>) -> Options fails { Usage } {
     let once = argv[0] == "status"
     let url: Option<str> = .None
     let since: Option<str> = .None
+    let head: Option<str> = .None
     let json = false
     let timeout: u64 = if once { 120_000_000_000 } else { 1_800_000_000_000 }
     let interval: u64 = 30_000_000_000
@@ -75,6 +77,10 @@ pub fn parse_options(argv: Vec<str>) -> Options fails { Usage } {
         i += 1
         match arg {
             "--since" => { since = .Some(value) }
+            "--head" => {
+                if !is_sha(value) { fail Usage { why: "--head needs the full SHA" } }
+                head = .Some(value)
+            }
             "--timeout" => { timeout = parse_time(value)? }
             "--interval" => { interval = parse_time(value)? }
             "--settle" => { patience.settle = parse_time(value)? }
@@ -88,7 +94,8 @@ pub fn parse_options(argv: Vec<str>) -> Options fails { Usage } {
     let target = parse_target(text)?
     let memory: Option<Memory> = .None
     if since is .Some(cursor) { memory = .Some(parse_cursor(cursor, target)?) }
-    Options { request: Request { target, since: memory, once, timeout, interval, patience }, json }
+    if head.is_some() && target.subject is .Commit(_) { fail Usage { why: "--head needs a pull or merge request URL" } }
+    Options { request: Request { target, since: memory, head, once, timeout, interval, patience }, json }
 }
 
 priv fn line(mut out: str, label: str, r: Reason) {

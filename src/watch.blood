@@ -7,6 +7,7 @@ const RATE_WAIT_NS: u64 = 60_000_000_000
 pub struct Request {
     pub target: Target
     pub since: Option<Memory> = .None
+    pub head: Option<str> = .None
     pub once: bool = false
     pub timeout: u64 = 1_800_000_000_000
     pub interval: u64 = 30_000_000_000
@@ -82,6 +83,10 @@ priv fn names(reasons: Vec<Reason>) -> str {
     std.text.join(out, ", ")
 }
 
+pub fn lags(expected: Option<str>, snap: Snapshot) -> bool {
+    match expected { .Some(want) => snap.life is .Open && snap.head != want, .None => false }
+}
+
 pub fn wait(q: Request, env: Vec<str>, w: std.sys.SignalWatcher) -> Report
     needs { std.sys.Process, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
     fails { Stopped }
@@ -101,12 +106,15 @@ pub fn wait(q: Request, env: Vec<str>, w: std.sys.SignalWatcher) -> Report
         last.cursor = .Some(encode_cursor(t, m))
     }
     let shown = ""
+    let expected: Option<str> = q.head.clone()
     let failures: u64 = 0
     let earlier: u64 = 0
 
     loop {
         let pause = if q.once { std.num.min(q.interval, RETRY_WAIT_NS) } else { q.interval }
-        match (try read(caller, t, merged, mut people, w)) {
+        let result = try read(caller, t, merged, mut people, w)
+        let now = std.sys.Clock.now()
+        match result {
             .Err(.Cancelled) => {
                 last.outcome = "interrupted"
                 return last
@@ -127,9 +135,15 @@ pub fn wait(q: Request, env: Vec<str>, w: std.sys.SignalWatcher) -> Report
                 note("read $failures of $ATTEMPTS failed: $why", mut shown)
                 if failures == ATTEMPTS { fail Stopped { why } }
             }
+            .Ok(snap) if lags(expected, snap) && !q.once && now - started < q.patience.appear => {
+                failures = 0
+                note("waiting for the forge to show the pushed head", mut shown)
+                last.outcome = "pending"
+                last.reasons = [reason("head_pending", expected.clone() ?? "", .Some(snap.url.clone()))]
+                pause = std.num.min(q.interval, RETRY_WAIT_NS)
+            }
             .Ok(snap) => {
                 failures = 0
-                let now = std.sys.Clock.now()
                 if merged is .None {
                     if memory is .Some(m) {
                         if m.viewer != snap.viewer { fail Stopped { why: "the cursor belongs to another signed-in user" } }
@@ -137,6 +151,10 @@ pub fn wait(q: Request, env: Vec<str>, w: std.sys.SignalWatcher) -> Report
                         memory = .Some(advance(Memory { viewer: snap.viewer.clone(), head: snap.head.clone() }, snap))
                         for a in snap.activity { if a.author != snap.viewer { earlier += 1 } }
                     }
+                }
+                if expected is .Some(want) && memory is .Some(m) {
+                    memory = .Some(Memory { head: want.clone(), ..m.clone() })
+                    expected = .None
                 }
                 let .Some(m) = memory.clone() else { fail Stopped { why: "no baseline" } }
                 let verdict = if merged.is_some() || is_commit { decide_landed(snap) } else { decide(m, snap) }

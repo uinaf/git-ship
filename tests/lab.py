@@ -239,6 +239,17 @@ def gh_late_pass_on_old_head_never_readies_new_head():
 
 
 @case
+def gh_expected_head():
+    red, green = gh(pull(A, [run(conclusion="FAILURE")])), gh(pull(B, [run(id=2)]))
+    GH.run([red, red, green], "--head", B, "--appear", "2s").expect(0, "ready", [], head=B, previous=None)
+    GH.run([red], "--head", B).expect(1, "head_changed", [], previous=B, head=A)
+    GH.run([red], "--head", B, "--appear", "9s", "--timeout", "400ms").expect(3, "timeout", ["head_pending"])
+    first = GH.run([red]).expect(1, "attention", ["check_failed"])
+    GH.run([red, green], "--head", B, "--appear", "2s", "--since", first.cursor).expect(0, "ready", [], head=B)
+    GH.run([red], "--head", B, cmd="status", fast=False).expect(1, "head_changed", [], previous=B, head=A)
+
+
+@case
 def gh_wrong_app_does_not_count():
     GH.run([gh(pull(A, [run(app=666)]))], "--timeout", "500ms").expect(3, "timeout", ["check_missing"])
 
@@ -594,7 +605,7 @@ def text_output():
 
 @case
 def bad_usage():
-    for args in (["--nope", "1"], ["--timeout"], ["--timeout", "0s"], ["--timeout", "5"], ["--interval", "99999999999h"], ["https://github.com/a/b/pull/1"]):
+    for args in (["--nope", "1"], ["--timeout"], ["--timeout", "0s"], ["--head", "abc"], ["--timeout", "5"], ["--interval", "99999999999h"], ["https://github.com/a/b/pull/1"]):
         assert not GH.run([{}], *args).expect(2).calls
     for url in ("7", "ftp://github.com/a/b/pull/1", "https://github.com/a/b/issues/1", "https://github.com/a/b/pull/0", "https://github.com/a/../pull/1", "https://github.com/-x/b/pull/1",
                 "https://user@github.com/a/b/pull/1", "https://github.com:8443/a/b/pull/1", "https://github.com/a/b/commit/abc", "https://gitlab.com/a/-/merge_requests/1", "https://github.com/a/b/pull/99999999999999999999999"):
