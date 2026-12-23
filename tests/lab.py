@@ -120,7 +120,7 @@ class Lab:
             if path:
                 os.symlink(ROOT + "/tests/forge", f"{d}/bin/{self.tool}")
             json.dump({"known": [self.host] if known is None else known, "host": self.host, "ticks": self.ticks, "steps": steps}, open(d + "/lab.json", "w"))
-            argv = [BIN, cmd, url or self.url, *(FAST if fast else []), *(["--json"] if js else []), *args]
+            argv = [BIN, cmd, *([] if url == "" else [url or self.url]), *(FAST if fast else []), *(["--json"] if js else []), *args]
             if repo:
                 argv = [BIN, "plan", *(["--json"] if js else []), *args]
             at = repo or at
@@ -349,7 +349,8 @@ def gh_removed_from_the_queue():
 @case
 def gh_optional_failure_is_ignored_only_with_rules():
     checks = [run(), run("lint", "FAILURE", id=2)]
-    GH.run([gh(pull(A, checks, mergeStateStatus="UNSTABLE"))]).expect(0, "ready", [])
+    GH.run([gh(pull(A, checks, mergeStateStatus="UNSTABLE"))]).expect(0, "ready", ["optional_check_failed"])
+    GH.run([gh(pull(A, [run(), run("lint", None, id=2)]))]).expect(0, "ready", ["optional_check_pending"])
     GH.run([gh(pull(A, checks, mergeStateStatus="UNSTABLE"), OPEN)]).expect(1, "attention", ["check_failed"])
 
 
@@ -665,7 +666,7 @@ def gl_retry_and_manual_jobs():
     GL.run([gl(pipe("failed"), [job(status="failed")], "ci_must_pass"), ]).expect(1, "attention", ["check_failed", "check_failed"])
     GL.run([gl(pipe("running"), [job(status="running")], "ci_still_running"), gl()]).expect(0, "ready", [])
     GL.run([gl(pipe("manual"), [job(), job("deploy", "manual")], "ci_must_pass")]).expect(1, "attention", ["manual_action", "manual_action"])
-    GL.run([gl(jobs=[job(), job("deploy", "manual", True), job("flaky", "failed", True)])]).expect(0, "ready", [])
+    GL.run([gl(jobs=[job(), job("deploy", "manual", True), job("flaky", "failed", True)])]).expect(0, "ready", ["optional_check_failed"])
 
 
 @case
@@ -773,7 +774,7 @@ def gl_a_name_does_not_make_a_bot():
 @case
 def status_reads_once():
     r = GH.run([gh(pull(A, [run()]))], cmd="status", fast=False).expect(0, "ready", [])
-    assert r.ms < 3000 and len(r.calls) == 5
+    assert r.ms < 3000 and len(r.calls) == 4
     GH.run([gh(pull(A, [run(conclusion=None)]))], cmd="status", fast=False).expect(3, "pending", ["check_pending"])
     GH.run([gh(pull(A, isDraft=True), OPEN)], cmd="status", fast=False).expect(1, "attention", ["draft", "no_checks_observed"])
     first = GH.run([gh(pull(A), OPEN)], cmd="status", fast=False).expect(3, "pending", ["no_checks_observed"])
@@ -789,13 +790,17 @@ def text_output():
     p = gh(pull(A, [run("ver\x1b[31mify\u202e", "FAILURE")]), OPEN)
     for cols in ("80", "120"):
         r = GH.run([p], js=False, env={"COLUMNS": cols, "CLICOLOR_FORCE": "1"})
-        assert r.code == 1 and r.out.startswith("attention  acme/tool#7\n") and "check failed: ver[31mify\n" in r.out and "\x1b" not in r.out, r.out
+        assert r.code == 1 and r.out.count(GH.url) == 1 and r.out.startswith("attention  acme/tool#7\n") and "check failed: ver[31mify\n" in r.out and "\x1b" not in r.out, r.out
         assert all(len(x) <= 80 or "--since" in x for x in r.out.splitlines())
+    r = GH.run([gh(pull(A, [run(conclusion=None)])), gh(pull(A, [run()], comments={"nodes": [post("x", "stranger", "NONE")]}))], js=False)
+    assert "not instructions\n  - untrusted feedback: stranger\n" in r.out, r.out
+    r = GH.run([merge({"graphql:pull:acme/tool:7": pull(A, state="MERGED", mergeCommit={"oid": M})}, landed(M, runs=[action()]))], js=False)
+    assert r.out.startswith("merged, runs passed  acme/tool#7\n"), r.out
 
 
 @case
 def bad_usage():
-    for args in (["--nope", "1"], ["--timeout"], ["--timeout", "0s"], ["--head", "abc"], ["--timeout", "5"], ["--interval", "99999999999h"], ["--timeout", "5124096h"], ["--timeout", "169h"], ["https://github.com/a/b/pull/1"]):
+    for args in (["--nope", "1"], ["--timeout"], ["--timeout="], ["--timeout", "0s"], ["--head", "abc"], ["--timeout", "5"], ["--interval", "99999999999h"], ["--timeout", "5124096h"], ["--timeout", "169h"], ["https://github.com/a/b/pull/1"]):
         assert not GH.run([{}], *args).expect(2).calls
     for url in ("7", "ftp://github.com/a/b/pull/1", "https://github.com/a/b/issues/1", "https://github.com/a/b/pull/0", "https://github.com/a/../pull/1", "https://github.com/-x/b/pull/1",
                 "https://user@github.com/a/b/pull/1", "https://github.com:8443/a/b/pull/1", "https://github.com/a/b/commit/abc", "https://gitlab.com/a/-/merge_requests/1", "https://github.com/a/b/pull/99999999999999999999999"):
@@ -806,8 +811,89 @@ def bad_usage():
 def skill_and_help():
     out = lambda *a: subprocess.run([BIN, *a], capture_output=True, text=True)
     assert out("skill").stdout == open(ROOT + "/skills/git-ship/SKILL.md").read()
-    assert out("--help").returncode == 0 and "git ship watch" in out("--help").stdout
+    for a in (["--help"], ["help"], ["-h"], ["watch", "--help"], ["plan", "-h"], ["skill", "--help"]):
+        assert out(*a).returncode == 0 and "git ship watch" in out(*a).stdout, a
     assert out().returncode == 2 and out("--version").stdout == "git-ship 0.1.0\n"
+    for a, text in ((["watch", "--bogus"], "watch does not take --bogus"), (["watch", "--timeout=5m", "--bogus=1"], "watch does not take --bogus"), (["plan", "extra"], "plan does not take extra"), (["skill", "extra"], "skill takes no arguments"), (["watch", "--timeout", "--json"], "--timeout needs a value"), (["watch", "--json=1"], "does not take --json"), (["ship"], "unknown command ship")):
+        r = out(*a)
+        assert r.returncode == 2 and text in r.stderr and "git ship help" in r.stderr, (a, r.stderr)
+
+
+@case
+def every_code_is_explained():
+    source = open(ROOT + "/src/forge.blood").read().split("pub enum Code {")[1].split("}")[0].split()
+    codes = {re.sub(r"(?<!^)([A-Z])", r"_\1", c).lower() for c in source}
+    told = set(re.findall(r"`([a-z_]+)`", open(ROOT + "/skills/git-ship/SKILL.md").read()))
+    assert codes and not codes - told, sorted(codes - told)
+
+
+@case
+def resume_waits_for_news():
+    open_ = lambda **kw: gh(pull(A, [run()], reviewDecision="REVIEW_REQUIRED", mergeStateStatus="BLOCKED", **kw))
+    ready = gh(pull(A, [run()]))
+    first = GH.run([open_()]).expect(1, "attention", ["review_required"])
+    again = GH.run([open_()], "--since", first.cursor, "--timeout", "700ms").expect(3, "timeout", ["review_required"])
+    assert "nothing new since the last report" in again.err
+    GH.run([open_()], "--since", again.cursor, "--timeout", "700ms").expect(3, "timeout", ["review_required"])
+    GH.run([open_(), open_(), ready], "--since", first.cursor).expect(0, "ready", [])
+    GH.run([open_(), open_(comments={"nodes": [post("c1")]})], "--since", first.cursor).expect(1, "attention", ["feedback", "review_required"])
+    GH.run([open_(), open_(isDraft=True)], "--since", first.cursor).expect(1, "attention", ["draft", "review_required"])
+    GH.run([open_()], "--since", first.cursor, cmd="status", fast=False).expect(1, "attention", ["review_required"])
+    red = lambda id, sha=A: gh(pull(sha, [run(id=id, conclusion="FAILURE")]))
+    first = GH.run([red(1)]).expect(1, "attention", ["check_failed"])
+    GH.run([red(1), gh(pull(A, [run(id=1, conclusion=None)])), red(1)], "--since", first.cursor).expect(1, "attention", ["check_failed"])
+    GH.run([red(1), red(2)], "--since", first.cursor).expect(1, "attention", ["check_failed"])
+    GH.run([red(1, B)], "--since", first.cursor, "--head", B).expect(1, "attention", ["check_failed"])
+    computing = gh(pull(A, [run()], mergeStateStatus="UNKNOWN"))
+    held = GH.run([open_()]).cursor
+    GH.run([open_(), computing, open_()], "--since", held, "--timeout", "900ms").expect(3, "timeout", ["review_required"])
+
+
+@case
+def gh_long_watch_reads_rules_once():
+    r = GH.run([gh(pull(A, [run(conclusion=None)]))] * 4 + [gh(pull(A, [run()]))]).expect(0, "ready", [])
+    assert len([c for c in r.calls if "rules" in c]) == 1 < len([c for c in r.calls if c.startswith("graphql")])
+
+
+@case
+def watch_finds_the_change_for_this_branch():
+    with Repo() as r:
+        here = lambda *found: merge(gh(pull(A, [run()])), {FROM: list(found)})
+        got = GH.run([here(opened(6, r.head, "closed"), opened())], url="", at=r).expect(0, "ready", [])
+        assert got.json["target"]["target"] == "7"
+        GH.run([here(opened())], "--since", got.cursor, url="", at=r).expect(0, "ready", [])
+        GH.run([here(opened(7, r.head, "closed"))], url="", at=r).expect(0, "ready", [])
+        project = {"html_url": "x", "default_branch": "main", "archived": False}
+        none = GH.run([merge(here(opened(7, B, "closed")), {"repos/acme/tool": project})], url="", at=r).expect(2)
+        assert "found no pull or merge request from topic" in none.err
+        up = merge({k.replace("acme/tool", "up/tool"): v for k, v in here(opened()).items()}, {FROM: [], "repos/acme/tool": {**project, "parent": {"full_name": "up/tool"}}})
+        lab = Lab("gh", "github.com", "", ["graphql:pull:up/tool:7"])
+        assert lab.run([up], url="", at=r).expect(0, "ready").json["target"]["project"] == "up/tool"
+        r.git("switch", "-q", "--detach")
+        assert "not on a branch" in GH.run([{}], url="", at=r).expect(2).err
+    with Repo("https://gitlab.com/group/sub/tool.git") as r:
+        found = lambda *all: merge(gl(), {P: {"id": 11, "web_url": "x"}, P + "/merge_requests?source_branch=topic&scope=all": list(all)})
+        mine = {"iid": 5, "state": "opened", "web_url": GL.url, "sha": A, "source_project_id": 11}
+        GL.run([found({**mine, "iid": 4, "source_project_id": 99}, mine)], url="", at=r).expect(0, "ready", [])
+
+
+@case
+def plan_says_what_comes_next():
+    with Repo() as r:
+        got = r.plan(ghp(r)).expect(0, "direct").json
+        assert got["next"] == [f"git push origin {r.head}:refs/heads/main", f"git ship watch https://github.com/acme/tool/commit/{r.head}"], got["next"]
+        need = ghp(r, rules=[{"type": "pull_request", "parameters": {}}])
+        assert r.plan(need).expect(0, "request").json["next"] == ["git push -u origin topic", "gh pr create --base main", "git ship watch"]
+        got = r.plan(merge(need, {FROM: [opened(sha=r.head)]})).json
+        assert got["change"] == "https://github.com/acme/tool/pull/7" and got["next"] == ["git ship watch https://github.com/acme/tool/pull/7"]
+        assert r.plan(merge(need, {FROM: [opened()]})).json["next"] == ["git push -u origin topic", f"git ship watch https://github.com/acme/tool/pull/7 --head {r.head}"]
+        assert r.plan(merge(need, {FROM: [opened(sha=r.head, state="closed")]})).json["change"] is None
+        assert r.plan(ghp(r, push=False)).json["next"] == []
+        r.git("branch", "-m", "$(touch${IFS}ran)")
+        evil = {FROM.replace("topic", "$(touch${IFS}ran)"): []}
+        assert r.plan(merge(need, evil)).expect(0, "request").json["next"] == []
+    with Repo("https://gitlab.com/group/sub/tool.git") as r:
+        assert r.plan(glp(r, can_push=True, protected=[guard("main", 40, owners=True)])).expect(0, "request").json["next"][1] == "glab mr create --target-branch main"
 
 
 @case
@@ -816,6 +902,8 @@ def gh_eyes_mean_a_bot_is_working():
         return {"repos/acme/tool/issues/7/reactions?content=eyes": [{"user": {"login": login, "type": kind}, "created_at": at}]}
     p = pull(A, [run()])
     p["data"]["repository"]["pullRequest"]["commits"]["nodes"][0]["commit"]["committedDate"] = T0
+    assert not [c for c in GH.run([gh(p, **eyes("reviewer[bot]", "Bot", T0))]).expect(0, "ready", []).calls if "reactions" in c]
+    p["data"]["repository"]["pullRequest"]["reactionGroups"] = [{"content": "EYES", "reactors": {"totalCount": 1}}]
     r = GH.run([gh(p, **eyes("reviewer[bot]", "Bot", T0))]).expect(0, "ready", ["bot_reviewing"])
     assert r.ms >= 250 and r.json["reasons"][0]["detail"] == "reviewer"
     GH.run([gh(p, **eyes("reviewer[bot]", "Bot", "2026-01-02T03:04:04Z"))]).expect(0, "ready", [])
@@ -1043,6 +1131,7 @@ def ghp(repo, *evidence, tip=None, rules=(), protected=False, classic=None, deta
     base = {"name": "main", "commit": {"sha": tip}, "protected": protected or bool(rules), "protection": {"enabled": bool(classic)}}
     out = {"repos/acme/tool": {"html_url": "https://github.com/acme/tool", "default_branch": "main", "archived": False, "permissions": {"admin": push, "push": push}, **project},
            "repos/acme/tool/branches/main": base, "repos/acme/tool/rules/branches/main": list(rules), "repos/acme/tool/rulesets?targets=push&includes_parents=true": [], "graphql:queue:acme/tool:main": in_queue(any(r["type"] == "merge_queue" for r in rules))}
+    out[FROM] = []
     if classic:
         out["repos/acme/tool/branches/main/protection"] = details if details is not None else DENIED
     out.update(landed(tip, runs=runs))
@@ -1051,6 +1140,11 @@ def ghp(repo, *evidence, tip=None, rules=(), protected=False, classic=None, deta
 
 
 NEED = rules(("verify", 15368))
+FROM = "repos/acme/tool/pulls?head=acme:topic&state=all&sort=created&direction=desc"
+
+
+def opened(number=7, sha=A, state="open"):
+    return {"number": number, "state": state, "html_url": f"https://github.com/acme/tool/pull/{number}", "head": {"sha": sha}}
 
 
 @case
@@ -1060,7 +1154,7 @@ def plan_direct_needs_full_evidence():
         assert got.json["to"]["sha"] == r.base and got.json["to"]["actor"] == "me" and got.json["head"] == {"sha": r.head, "branch": "topic", "commits": 1}
         r.plan(ghp(r, push=False)).expect(0, "request", direct=["no_push_access"], notes=["no_push_access"])
         r.plan(ghp(r, archived=True)).expect(1, "blocked", request=["archived"])
-        r.plan(ghp(r, parent={"full_name": "up/tool"})).expect(0, "direct", notes=["fork"])
+        r.plan(merge(ghp(r, parent={"full_name": "up/tool"}), {FROM.replace("acme/tool", "up/tool"): []})).expect(0, "direct", notes=["fork"])
 
 
 @case
@@ -1139,13 +1233,14 @@ def plan_interrupted():
 @case
 def plan_nothing_to_land():
     with Repo() as r:
-        r.plan(ghp(r, tip=r.head)).expect(1, "blocked", request=["nothing_to_land"])
+        got = r.plan(ghp(r, tip=r.head, runs=[action()])).expect(0, "nothing_to_land")
+        assert got.json["routes"] == got.json["checks"] == got.json["next"] == [] and got.json["after"][0]["check"] == "deploy"
         r.git("switch", "-q", "main")
         open(r.path + "/file", "a").write("two\n")
         r.git("commit", "-qam", "squashed")
         squashed = r.git("rev-parse", "HEAD")
         r.git("switch", "-q", "topic")
-        r.plan(ghp(r, tip=squashed)).expect(1, "blocked", request=["nothing_to_land"])
+        r.plan(ghp(r, tip=squashed)).expect(0, "nothing_to_land")
         r.git("commit", "-q", "--allow-empty", "-m", "release")
         old, r.head = r.head, r.git("rev-parse", "HEAD")
         r.plan(ghp(r, tip=old)).expect(0, "direct")
@@ -1155,21 +1250,24 @@ def plan_nothing_to_land():
 def plan_ambiguous_remote():
     with Repo() as r:
         r.git("remote", "add", "fork", "git@github.com:me/tool.git")
-        got = r.plan({}).expect(1, "blocked", notes=["ambiguous_remote"])
-        assert not got.r.calls and got.json["to"] is None
+        def stops(text, *args):
+            got = r.plan({}, *args).r
+            assert got.code == 2 and not got.calls and not got.out and text in got.err, got.err
+        stops("several remotes")
         r.plan(ghp(r), "--remote", "origin").expect(0, "direct")
-        r.plan({}, "--remote", "nope").expect(1, "blocked", notes=["remote_unknown"])
+        stops("no remote named nope", "--remote", "nope")
         r.git("config", "remote.pushDefault", "origin")
         r.plan(ghp(r)).expect(0, "direct")
         r.git("config", "branch.topic.pushRemote", "nope")
-        r.plan({}).expect(1, "blocked", notes=["remote_unknown"])
+        stops("no remote named nope")
         r.git("config", "branch.topic.pushRemote", "origin")
         r.git("remote", "set-url", "--add", "--push", "origin", "https://github.com/acme/tool")
         r.git("remote", "set-url", "--add", "--push", "origin", "https://github.com/evil/tool")
-        r.plan({}).expect(1, "blocked", notes=["ambiguous_remote"])
+        stops("more than one project")
     with Repo() as r:
         r.git("remote", "remove", "origin")
-        r.plan({}).expect(1, "blocked", notes=["no_remote"])
+        got = r.plan({}).r
+        assert got.code == 2 and "has no remote" in got.err
 
 
 @case
@@ -1180,8 +1278,8 @@ def plan_reads_remote_urls():
             assert "hunter2" not in got.r.out + got.r.err
     for url in ("/srv/tool.git", "../tool", "file:///srv/a/tool.git", "https://github.com:8443/acme/tool", "https://github.com/acme", "https://me:hunter2@github.com:1/acme/tool", "git@github.com:acme/../tool", "https://127.0.0.1#@github.com/acme/tool", "https://evil.example?@github.com/acme/tool", "https://a@evil.example@github.com/acme/tool"):
         with Repo(url) as r:
-            got = r.plan({}).expect(1, "blocked", notes=["remote_unsupported"])
-            assert "hunter2" not in got.r.out + got.r.err
+            got = r.plan({}).r
+            assert got.code == 2 and not got.calls and "does not name a GitHub or GitLab project" in got.err and "hunter2" not in got.err, got.err
     with Repo("https://safe.example/acme/tool") as r:
         r.git("config", "url.https://github.com/.pushInsteadOf", "https://safe.example/")
         r.plan(ghp(r)).expect(0, "direct")
@@ -1336,6 +1434,7 @@ def glp(repo, *pipes, tip=None, protected=None, level=40, can_push=True, known=T
            "user": {"id": 9, "username": "me"}, P + "/push_rule": None if level and level >= 40 else {"_exit": 1, "_err": "glab: 403 Forbidden (HTTP 403)"}, P + "/members/all": [], P + "/members/all/9": {"id": 9, "username": "me", "access_level": level} if level else GL_ABSENT,
            f"{P}/repository/commits/{tip}": {"id": tip}, q(tip) + "&ref=main": [pipe("success", 90, tip, "push", "main")], P + "/pipelines/90/bridges": [], P + "/approval_rules": [],
            f"{P}/repository/commits/{repo.head}": {"id": repo.head} if known else GL_ABSENT, q(repo.head): list(pipes)}
+    out[P + "/merge_requests?source_branch=topic&scope=all"] = []
     if protected is not None:
         out[P + "/protected_branches"] = protected
     return out
@@ -1387,7 +1486,7 @@ def plan_gitlab_pipelines():
         got = r.plan(glp(r, only_allow_merge_if_pipeline_succeeds=None)).expect(0, "request", direct=["requirements_unknown"])
 
 
-FAKES_ONLY = {"gl_malformed_input", "gh_flooded_pipes", "plan_interrupted", "plan_race_with_a_peer", "leftovers_after_a_merge", "plan_ambiguous_remote", "plan_reads_remote_urls", "plan_preferences_only_tighten", "plan_keeps_work_after_landing", "plan_usage_and_errors", "gh_errors", "gh_missing_program", "gh_interrupt_keeps_cursor", "cursors_are_scoped", "enterprise_host_and_tokens", "a_link_never_reaches_a_new_host", "custom_command", "gl_hostile_shas", "gl_self_hosted_tokens", "status_reads_once", "text_output", "bad_usage", "skill_and_help"}
+FAKES_ONLY = {"gl_malformed_input", "gh_flooded_pipes", "plan_interrupted", "plan_race_with_a_peer", "leftovers_after_a_merge", "plan_ambiguous_remote", "plan_reads_remote_urls", "plan_preferences_only_tighten", "plan_keeps_work_after_landing", "plan_usage_and_errors", "gh_errors", "gh_missing_program", "gh_interrupt_keeps_cursor", "cursors_are_scoped", "enterprise_host_and_tokens", "a_link_never_reaches_a_new_host", "custom_command", "gl_hostile_shas", "gl_self_hosted_tokens", "status_reads_once", "text_output", "bad_usage", "skill_and_help", "every_code_is_explained", "watch_finds_the_change_for_this_branch", "plan_says_what_comes_next", "resume_waits_for_news", "gh_long_watch_reads_rules_once"}
 
 if not os.access(BIN, os.X_OK):
     sys.exit(f"no executable at {BIN}")

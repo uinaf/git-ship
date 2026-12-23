@@ -2,7 +2,7 @@ namespace gitship
 
 @derive(Copy, Eq, std.Json)
 @std.Json(rename_all: "snake_case")
-pub enum Route { Direct, VerifiedFastForward, Queue, Request, Blocked }
+pub enum Route { Direct, VerifiedFastForward, Queue, Request, NothingToLand, Blocked }
 
 @derive(std.Json)
 pub struct Candidate { pub route: Route, pub allowed: bool, pub reasons: Vec<Reason> }
@@ -60,7 +60,7 @@ pub struct Facts {
 /// Forge text for the report. Comparisons use the original.
 pub fn Step.clean(s: Step) -> Step { Step { check: plain(s.check, 300), url: web_link(s.url), ..s.clone() } }
 
-priv fn why(code: str, detail: str) -> Reason { reason(code, detail, .None) }
+priv fn why(code: Code, detail: str) -> Reason { reason(code, detail, .None) }
 
 priv fn counts(rule: Rule, c: Check, sha: str) -> bool {
     if !c.eligible || c.sha != sha || c.name != rule.name { return false }
@@ -143,41 +143,40 @@ pub fn followups(f: Facts) -> Vec<Followup> {
 priv fn push_barriers(f: Facts) -> Vec<Reason> {
     let l = f.landing.clone()
     let out: Vec<Reason> = []
-    if !l.can_push { out.push(why("no_push_access", "")) }
+    if !l.can_push { out.push(why(.NoPushAccess, "")) }
     for b in l.barriers { out.push(b.clone()) }
-    if l.queue { out.push(why("queue_required", "")) }
-    if f.prefs.request_only { out.push(why("request_preferred", "git config ship.route")) }
+    if l.queue { out.push(why(.QueueRequired, "")) }
+    if f.prefs.request_only { out.push(why(.RequestPreferred, "git config ship.route")) }
     if !f.distance.base_known {
-        out.push(why("base_moved", "fetch ${l.branch}, then plan again"))
+        out.push(why(.BaseMoved, "fetch ${l.branch}, then plan again"))
     } else {
-        if !f.distance.fast_forward { out.push(why("base_moved", "${l.branch} has commits that this revision lacks")) }
-        if l.linear && f.distance.merges { out.push(why("merge_commits", "${l.branch} needs a linear history")) }
-        if l.signed && f.distance.unsigned { out.push(why("unsigned_commits", "")) }
+        if !f.distance.fast_forward { out.push(why(.BaseMoved, "${l.branch} has commits that this revision lacks")) }
+        if l.linear && f.distance.merges { out.push(why(.MergeCommits, "${l.branch} needs a linear history")) }
+        if l.signed && f.distance.unsigned { out.push(why(.UnsignedCommits, "")) }
     }
-    if l.required is .None { out.push(why("requirements_unknown", "the forge did not show which checks are required")) }
+    if l.required is .None { out.push(why(.RequirementsUnknown, "the forge did not show which checks are required")) }
     out
 }
 
 pub fn routes(f: Facts, checks: Vec<Step>) -> Vec<Candidate> {
     let stops: Vec<Reason> = []
-    if f.landing.archived { stops.push(why("archived", "")) }
-    if f.distance.landed { stops.push(why("nothing_to_land", "${f.landing.branch} already has these files")) }
+    if f.landing.archived { stops.push(why(.Archived, "")) }
 
     let direct = stops.clone()
     for b in push_barriers(f) { direct.push(b.clone()) }
     let verified = direct.clone()
     let required = [s.clone() for s in checks if s.required]
     if required.is_empty() {
-        if f.landing.required.is_some() { verified.push(why("no_required_checks", "")) }
+        if f.landing.required.is_some() { verified.push(why(.NoRequiredChecks, "")) }
     } else {
-        direct.push(why("checks_required", ""))
-        for s in required { if s.action != .Reuse { verified.push(why("check_not_passed", s.check)) } }
+        direct.push(why(.ChecksRequired, ""))
+        for s in required { if s.action != .Reuse { verified.push(why(.CheckNotPassed, s.check)) } }
     }
     let queue = stops.clone()
-    if !f.landing.queue { queue.push(why("no_queue", "")) }
-    if f.landing.queue && !f.landing.can_merge { queue.push(why("no_merge_access", "")) }
+    if !f.landing.queue { queue.push(why(.NoQueue, "")) }
+    if f.landing.queue && !f.landing.can_merge { queue.push(why(.NoMergeAccess, "")) }
     let request = stops.clone()
-    if f.landing.queue_only && f.landing.can_merge { request.push(why("queue_required", "")) }
+    if f.landing.queue_only && f.landing.can_merge { request.push(why(.QueueRequired, "")) }
 
     let out: Vec<Candidate> = []
     out.push(Candidate { route: .Direct, allowed: direct.is_empty(), reasons: direct })

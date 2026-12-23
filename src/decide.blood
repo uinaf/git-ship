@@ -6,7 +6,7 @@ pub enum Verdict {
     HeadChanged { previous: str }
     Attention { reasons: Vec<Reason> }
     Waiting { reasons: Vec<Reason> }
-    Settled { blockers: Vec<Reason>, bots: Vec<Reason>, empty: bool }
+    Settled { blockers: Vec<Reason>, notes: Vec<Reason>, bots: Vec<Reason>, empty: bool }
 }
 
 /// The forge doesn't say which app set a status. If it was the wrong one, the merge state says so.
@@ -22,15 +22,15 @@ priv fn satisfies(rule: Rule, c: Check, snap: Snapshot) -> bool {
 priv fn sort_check(c: Check, mut failed: Vec<Reason>, mut pending: Vec<Reason>) {
     match c.state {
         .Passed => {}
-        .Pending => { pending.push(reason("check_pending", c.name, c.url)) }
-        .Failed => { failed.push(reason("check_failed", c.name, c.url)) }
-        .Manual => { failed.push(reason("manual_action", c.name, c.url)) }
+        .Pending => { pending.push(reason(.CheckPending, c.name, c.url)) }
+        .Failed => { failed.push(reason(.CheckFailed, c.name, c.url)) }
+        .Manual => { failed.push(reason(.ManualAction, c.name, c.url)) }
     }
 }
 
 /// New comments and reviews that should wake someone. The signed-in account's own count only when asked for.
 pub fn feedback(m: Memory, snap: Snapshot, own: bool) -> Vec<Reason> {
-    [reason("feedback", a.author, a.url) for a in snap.activity if !a.quiet && is_news(m, a) && (if a.author == snap.viewer { own } else { a.trusted })]
+    [reason(.Feedback, a.author, a.url) for a in snap.activity if !a.quiet && is_news(m, a) && (if a.author == snap.viewer { own } else { a.trusted })]
 }
 
 pub fn decide(m: Memory, snap: Snapshot, own: bool) -> Verdict {
@@ -54,7 +54,7 @@ pub fn decide(m: Memory, snap: Snapshot, own: bool) -> Verdict {
                     sort_check(c, mut failed, mut pending)
                 }
             }
-            if !found { pending.push(reason("check_missing", rule.name, .None)) }
+            if !found { pending.push(reason(.CheckMissing, rule.name, .None)) }
         }
     }
     if !ruled {
@@ -64,21 +64,33 @@ pub fn decide(m: Memory, snap: Snapshot, own: bool) -> Verdict {
     }
     if failed.len() > 0 {
         if news > 0 {
-            for b in snap.blockers { if b.code != "rules_unmet" || pending.is_empty() { failed.push(b.clone()) } }
+            for b in snap.blockers { if b.code != .RulesUnmet || pending.is_empty() { failed.push(b.clone()) } }
         }
         return .Attention(failed)
     }
     for wait in snap.waits { pending.push(wait.clone()) }
     if pending.len() > 0 {
-        for b in snap.blockers { if b.code != "rules_unmet" { pending.push(b.clone()) } }
+        for b in snap.blockers { if b.code != .RulesUnmet { pending.push(b.clone()) } }
         return .Waiting(pending)
     }
 
     let blockers = snap.blockers.clone()
-    if snap.required is .None { blockers.push(reason("requirements_unknown", "the forge did not show which checks are required", .Some(snap.url.clone()))) }
+    if snap.required is .None { blockers.push(reason(.RequirementsUnknown, "the forge did not show which checks are required", .Some(snap.url.clone()))) }
     let bots: Vec<Reason> = []
-    for b in snap.bots { bots.push(reason("bot_reviewing", b, .None)) }
-    .Settled { blockers, bots, empty: snap.checks.len() == 0 }
+    for b in snap.bots { bots.push(reason(.BotReviewing, b, .None)) }
+    .Settled { blockers, notes: optional_troubles(snap, ruled), bots, empty: snap.checks.len() == 0 }
+}
+
+/// Checks that don't hold the change but didn't pass either.
+priv fn optional_troubles(snap: Snapshot, ruled: bool) -> Vec<Reason> {
+    let named = [r.name.clone() for r in snap.required.clone() ?? []]
+    let out: Vec<Reason> = []
+    for c in snap.checks {
+        if c.sha != snap.head || (if ruled { named.contains(c.name) } else { !c.optional }) { continue }
+        if c.state is .Failed { out.push(reason(.OptionalCheckFailed, c.name, c.url)) }
+        if c.state is .Pending { out.push(reason(.OptionalCheckPending, c.name, c.url)) }
+    }
+    out
 }
 
 pub fn decide_landed(snap: Snapshot) -> Verdict {
@@ -86,7 +98,19 @@ pub fn decide_landed(snap: Snapshot) -> Verdict {
     let pending: Vec<Reason> = []
     for c in snap.checks { sort_check(c, mut failed, mut pending) }
     if pending.len() > 0 { return .Waiting(pending) }
-    .Settled { blockers: failed, bots: [], empty: snap.checks.len() == 0 }
+    .Settled { blockers: failed, notes: [], bots: [], empty: snap.checks.len() == 0 }
+}
+
+/// Reasons in a form that fits in a cursor.
+pub fn fingerprints(reasons: Vec<Reason>) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in reasons {
+        let raw = std.bytes.Bytes.new()
+        raw.push_str(std.json.encode(r))
+        let hex = std.enc.hex_str(std.crypto.sha256(raw.view_of()))
+        out.push(hex[0..12].clone())
+    }
+    out
 }
 
 @derive(Copy)

@@ -6,6 +6,75 @@ pub enum Life { Open, Merged, Closed }
 @derive(Copy, Eq)
 pub enum State { Pending, Passed, Failed, Manual }
 
+/// Why a report says what it says. The skill explains each one.
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Code {
+    ApprovalOutdated
+    Archived
+    AutoMerge
+    BaseMoved
+    BehindBase
+    BotReviewing
+    ChangesNotChecked
+    ChangesRequested
+    CheckFailed
+    CheckMissing
+    CheckNotPassed
+    CheckPending
+    ChecksRequired
+    CommitPending
+    Conflicts
+    Draft
+    Feedback
+    Fork
+    HeadPending
+    InMergeQueue
+    LandedRevisionUnknown
+    LocalBranch
+    ManualAction
+    MembersHidden
+    MergeBlocked
+    MergeCommits
+    MergeStateComputing
+    NoChecksObserved
+    NoMergeAccess
+    NoPushAccess
+    NoQueue
+    NoRequiredChecks
+    NotOnForge
+    OptionalCheckFailed
+    OptionalCheckPending
+    OwnFeedback
+    PipelineMissing
+    PipelineOutdated
+    PipelinePending
+    PipelineSkipped
+    PipelineStarting
+    ProtectionHidden
+    PushRestricted
+    QueueRemoved
+    QueueRequired
+    RemoteBranch
+    RequestPreferred
+    RequirementsUnknown
+    ReviewFailed
+    ReviewRequested
+    ReviewRequired
+    ReviewsHidden
+    RuleNotChecked
+    RulesHidden
+    RulesUnmet
+    Settling
+    UncommittedChanges
+    UnresolvedThreads
+    UnsignedCommits
+    UntrustedFeedback
+    WorkflowApproval
+    WorkflowsHidden
+    Worktree
+}
+
 /// Two results for one name count as the worse one.
 pub fn combine(a: State, b: State) -> State {
     if a is .Failed || b is .Failed { return .Failed }
@@ -29,7 +98,7 @@ pub fn keep_newest(mut found: Vec<Latest>, move next: Latest) {
 
 @derive(Eq, std.Json)
 pub struct Reason {
-    pub code: str
+    pub code: Code
     pub detail: Option<str> = .None
     pub url: Option<str> = .None
 }
@@ -83,9 +152,9 @@ pub struct Snapshot {
     pub source: Option<Source> = .None
 }
 
-pub fn reason(code: str, detail: str, url: Option<str>) -> Reason {
+pub fn reason(code: Code, detail: str, url: Option<str>) -> Reason {
     let known: Option<str> = if detail.is_empty() { .None } else { .Some(plain(detail, 1000)) }
-    Reason { code: code.clone(), detail: known, url: web_link(url) }
+    Reason { code, detail: known, url: web_link(url) }
 }
 
 /// A link that is safe to print, or nothing.
@@ -115,6 +184,9 @@ pub fn instant(text: str) -> i64 fails { ReadError } {
     at.ns
 }
 
+/// One pull or merge request. It can live in the project that this one was forked from.
+pub struct Change { project: str, number: u64, url: str, head: str, open: bool }
+
 /// What the watcher needs from a forge. Each read returns one consistent snapshot.
 pub service Forge {
     fn change(number: u64) -> Snapshot fails { ReadError }
@@ -124,4 +196,6 @@ pub service Forge {
     fn landing(branch: Option<str>) -> Landing fails { ReadError }
     /// Every check on exactly this commit, or nothing when the forge does not show the commit.
     fn evidence(sha: str) -> Option<Vec<Check>> fails { ReadError }
+    /// The open change from this branch, or a finished one that ended at exactly this commit.
+    fn change_from(branch: str, sha: str) -> Option<Change> fails { ReadError }
 }

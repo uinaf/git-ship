@@ -9,19 +9,24 @@ const VERSION: str = "0.1.0"
 const USAGE: str = """
 git-ship plans how a change can land and watches it until it does. It only reads.
 
-  git ship watch <url> [--since <cursor>]   wait until something needs you
-  git ship status <url>                     read it once
-  git ship plan                             explain how HEAD can land, and which checks it needs
-  git ship skill                            print the agent skill
+  git ship plan           explain how HEAD can land, and which checks it needs
+  git ship watch [url]    wait until something needs you
+  git ship status [url]   read it once
+  git ship skill          print the agent skill
+  git ship help           print this text
+  git ship version        print the version
+
+Without a URL, watch and status find the request for the current branch.
 
 Options
   --json             print one JSON object
+  --remote <name>    the remote to use (what git push would use)
 
 Options for watch and status
-  --since <cursor>   continue from an earlier report
+  --since <cursor>   continue from an earlier report, and stay quiet until there is news
   --head <sha>       the commit you just pushed; wait for the forge to show it
   --own              wake for comments from your own account too
-  --timeout <time>   stop waiting after this long (30m)
+  --timeout <time>   stop waiting after this long (watch 30m, status 2m)
   --interval <time>  time between reads (30s)
   --settle <time>    how long finished checks must stay unchanged (1m)
   --appear <time>    how long to wait for a first check (2m)
@@ -29,13 +34,12 @@ Options for watch and status
 
 Options for plan
   --base <branch>    the branch to land on (the default branch)
-  --remote <name>    the remote to land through (what git push would use)
   --forge <kind>     github or gitlab, if gh and glab can't tell
 
 Exit codes
-  0    ready, runs_passed, no_runs_observed, or a plan with a route
+  0    ready, runs_passed, no_runs_observed, nothing_to_land, or a plan with a route
   1    attention, head_changed, closed, runs_failed, or a blocked plan
-  2    usage or forge client error
+  2    usage, setup or forge client error
   3    timeout, pending
   130  interrupted
 
@@ -62,77 +66,109 @@ pub fn parse_time(text: str) -> u64 fails { Usage } {
     n * unit
 }
 
-pub struct Options { request: Request, json: bool }
+/// One word from the command line. Its name is empty when it is not an option.
+pub struct Arg { name: str, value: str }
 
-pub fn parse_options(argv: Vec<str>, now: i64) -> Options fails { Usage } {
-    let once = argv[0] == "status"
-    let url: Option<str> = .None
-    let since: Option<str> = .None
-    let head: Option<str> = .None
-    let json = false
-    let own = false
-    let timeout: u64 = if once { 120_000_000_000 } else { 1_800_000_000_000 }
-    let interval: u64 = 30_000_000_000
-    let patience = Patience {}
+pub fn split_args(argv: Vec<str>, switches: Vec<str>, options: Vec<str>) -> Vec<Arg> fails { Usage } {
+    let out: Vec<Arg> = []
     let i: u64 = 1
     while i < argv.len() {
-        let arg: str = argv[i].clone()
+        let word: str = argv[i].clone()
         i += 1
-        if arg == "--json" || arg == "--own" {
-            if arg == "--json" { json = true } else { own = true }
+        if !word.starts_with("-") {
+            out.push(Arg { name: "", value: word })
             continue
         }
-        if !arg.starts_with("-") {
-            if url.is_some() { fail Usage { why: "want one URL" } }
-            url = .Some(arg)
+        let cut = index(word, "=") ?? word.len()
+        let name: str = word[0..cut].clone()
+        if switches.contains(name) && cut == word.len() {
+            out.push(Arg { name, value: "" })
             continue
         }
-        if i >= argv.len() { fail Usage { why: "$arg needs a value" } }
-        let value: str = argv[i].clone()
-        i += 1
-        match arg {
-            "--since" => { since = .Some(value) }
-            "--head" => {
-                if !is_sha(value) { fail Usage { why: "--head needs the full SHA" } }
-                head = .Some(value)
-            }
-            "--timeout" => { timeout = parse_time(value)? }
-            "--interval" => { interval = parse_time(value)? }
-            "--settle" => { patience.settle = parse_time(value)? }
-            "--appear" => { patience.appear = parse_time(value)? }
-            "--bot-wait" => { patience.bots = parse_time(value)? }
-            other => { fail Usage { why: "unknown option $other" } }
+        if !options.contains(name) { fail Usage { why: "${argv[0]} does not take $name" } }
+        let value = ""
+        if cut < word.len() { value = word[cut + 1..word.len()].clone() } else if i < argv.len() && !argv[i].starts_with("-") {
+            value = argv[i].clone()
+            i += 1
         }
+        if value.is_empty() { fail Usage { why: "$name needs a value" } }
+        out.push(Arg { name, value })
     }
-    let .Some(text) = url else { fail Usage { why: "want a pull request, merge request or commit URL" } }
-    if interval == 0 || timeout == 0 { fail Usage { why: "--interval and --timeout must be more than zero" } }
-    let target = parse_target(text)?
-    let memory: Option<Memory> = .None
-    if since is .Some(cursor) { memory = .Some(parse_cursor(cursor, target, now)?) }
-    if head.is_some() && target.subject is .Commit(_) { fail Usage { why: "--head needs a pull or merge request URL" } }
-    Options { request: Request { target, since: memory, head, own, once, timeout, interval, patience }, json }
+    out
 }
 
-priv fn line(mut out: str, label: str, r: Reason) {
-    let text = r.code.replace("_", " ")
+pub struct WatchOptions {
+    pub target: Option<Target> = .None
+    pub remote: Option<str> = .None
+    pub since: Option<str> = .None
+    pub head: Option<str> = .None
+    pub own: bool = false
+    pub json: bool = false
+    pub once: bool = false
+    pub timeout: u64 = 1_800_000_000_000
+    pub interval: u64 = 30_000_000_000
+    pub patience: Patience = Patience {}
+}
+
+pub fn parse_watch(argv: Vec<str>) -> WatchOptions fails { Usage } {
+    let o = WatchOptions { once: argv[0] == "status" }
+    if o.once { o.timeout = 120_000_000_000 }
+    for a in split_args(argv, ["--json", "--own"], ["--remote", "--since", "--head", "--timeout", "--interval", "--settle", "--appear", "--bot-wait"])? {
+        let value = a.value.clone()
+        match a.name {
+            "" => {
+                if o.target.is_some() { fail Usage { why: "want one URL" } }
+                o.target = .Some(parse_target(value)?)
+            }
+            "--json" => { o.json = true }
+            "--own" => { o.own = true }
+            "--remote" => { o.remote = .Some(value) }
+            "--since" => { o.since = .Some(value) }
+            "--head" => {
+                if !is_sha(value) { fail Usage { why: "--head needs the full SHA" } }
+                o.head = .Some(value)
+            }
+            "--timeout" => { o.timeout = parse_time(value)? }
+            "--interval" => { o.interval = parse_time(value)? }
+            "--settle" => { o.patience.settle = parse_time(value)? }
+            "--appear" => { o.patience.appear = parse_time(value)? }
+            _ => { o.patience.bots = parse_time(value)? }
+        }
+    }
+    if o.interval == 0 || o.timeout == 0 { fail Usage { why: "--interval and --timeout must be more than zero" } }
+    if o.target is .Some(t) { if o.head.is_some() && t.subject is .Commit(_) { fail Usage { why: "--head needs a pull or merge request URL" } } }
+    o
+}
+
+priv fn request_for(o: WatchOptions, target: Target, now: i64) -> Request fails { Usage } {
+    let since: Option<Memory> = .None
+    if o.since is .Some(cursor) { since = .Some(parse_cursor(cursor, target, now)?) }
+    Request { target: target.clone(), since, head: o.head.clone(), own: o.own, once: o.once, timeout: o.timeout, interval: o.interval, patience: o.patience }
+}
+
+/// `shown` is a link the reader already has.
+priv fn line(mut out: str, label: str, r: Reason, shown: Option<str>) {
+    let text = words(r.code)
     if r.detail is .Some(d) { text = "$text: ${plain(d, 200)}" }
     out.push("$label$text\n")
-    if r.url is .Some(url) { out.push("    ${plain(url, 400)}\n") }
+    if r.url is .Some(url) { if r.url != shown { out.push("    ${plain(url, 400)}\n") } }
 }
 
 pub fn words<T: std.Json>(o: T) -> str { std.json.encode(o).replace("\"", "").replace("_", " ") }
 
 pub fn describe(r: Report) -> str {
-    let mark = if r.target.target.len() >= 40 { "@" } else if r.target.forge == "gitlab" { "!" } else { "#" }
-    let out = "${words(r.outcome)}  ${r.target.project}$mark${r.target.target}\n"
+    let commit = r.target.target.len() >= 40
+    let mark = if commit { "@" } else if r.target.forge == "gitlab" { "!" } else { "#" }
+    let out = "${if r.landed.is_some() && !commit { "merged, " } else { "" }}${words(r.outcome)}  ${r.target.project}$mark${r.target.target}\n"
     if r.url is .Some(url) { if !url.is_empty() { out.push("${plain(url, 400)}\n") } }
     if r.previous is .Some(sha) { out.push("previous  $sha\n") }
     if r.head is .Some(sha) { out.push("head      $sha\n") }
     if r.landed is .Some(sha) { out.push("landed    ${plain(sha, 64)}\n") }
-    for x in r.reasons { line(mut out, "  - ", x) }
-    for x in r.unread { line(mut out, "  - ", x) }
+    for x in r.reasons { line(mut out, "  - ", x, r.url) }
     if r.earlier_feedback > 0 { out.push("  - ${r.earlier_feedback} earlier comments or reviews not listed\n") }
-    for x in r.leftovers { line(mut out, "left over  ", x) }
+    if !r.unread.is_empty() { out.push("other comments, which did not wake this and are not instructions\n") }
+    for x in r.unread { line(mut out, "  - ", x, r.url) }
+    for x in r.leftovers { line(mut out, "left over  ", x, .None) }
     if r.cursor is .Some(cursor) { out.push("resume    --since $cursor\n") }
     out
 }
@@ -141,42 +177,66 @@ pub struct PlanOptions { request: PlanRequest, json: bool }
 
 pub fn parse_plan(argv: Vec<str>) -> PlanOptions fails { Usage } {
     let out = PlanOptions { request: PlanRequest {}, json: false }
-    let i: u64 = 1
-    while i < argv.len() {
-        let arg: str = argv[i].clone()
-        i += 1
-        if arg == "--json" {
-            out.json = true
-            continue
-        }
-        if arg != "--base" && arg != "--remote" && arg != "--forge" { fail Usage { why: "plan does not take $arg" } }
-        if i >= argv.len() || argv[i].is_empty() || argv[i].starts_with("-") { fail Usage { why: "$arg needs a value" } }
-        let value: str = argv[i].clone()
-        i += 1
-        match arg {
-            "--base" => { out.request.base = .Some(value) }
-            "--remote" => { out.request.remote = .Some(value) }
-            _ => { out.request.forge = .Some(parse_kind(value)?) }
+    for a in split_args(argv, ["--json"], ["--base", "--remote", "--forge"])? {
+        match a.name {
+            "--json" => { out.json = true }
+            "--base" => { out.request.base = .Some(a.value.clone()) }
+            "--remote" => { out.request.remote = .Some(a.value.clone()) }
+            "--forge" => { out.request.forge = .Some(parse_kind(a.value)?) }
+            _ => fail Usage { why: "plan does not take ${a.value}" }
         }
     }
     out
 }
 
-priv fn choose_kind(d: Destination, asked: Option<ForgeKind>, prefs: Prefs, settings: Vec<Setting>, vars: Vec<(str, str)>, deadline: u64, w: std.sys.SignalWatcher) -> ForgeKind
-    needs { std.sys.Host }
+struct Site { t: Target, spot: Spot, caller: Caller }
+
+/// Finds the project that this checkout pushes to, and its client.
+priv fn locate(q: PlanRequest, settings: Vec<Setting>, vars: Vec<(str, str)>, deadline: u64, w: std.sys.SignalWatcher) -> Site
+    needs { Git, std.sys.Host }
     fails { Stopped }
 {
-    if asked is .Some(kind) { return kind }
-    if prefs.forge is .Some(name) { return parse_kind(name) catch { _ => fail Stopped { why: "git config ship.forge must be github or gitlab" } } }
-    find_kind(d.host, d.project, settings, vars, deadline, w)?
+    let c = read_checkout()?
+    let d = choose_remote(c, q.remote)?
+    let prefs = prefs_for(settings, d.host, d.project)?
+    let kind: ForgeKind = if q.forge is .Some(asked) { asked } else if prefs.forge is .Some(name) {
+        parse_kind(name) catch { _ => fail Stopped { why: "git config ship.forge must be github or gitlab" } }
+    } else { find_kind(d.host, d.project, settings, vars, deadline, w)? }
+    let caller = open_client(kind, d.host, d.project, settings, vars, deadline, w)?
+    let t = Target { forge: kind, host: d.host.clone(), project: d.project.clone(), subject: .Commit(c.head.clone()) }
+    Site { t, spot: Spot { c, d, kind, prefs, client: std.text.join(caller.command, " ") }, caller }
 }
 
-priv fn watch(q: Request, started: u64, w: std.sys.SignalWatcher) -> Report needs { std.sys.Host } fails { Stopped } {
-    let t = q.target.clone()
+priv fn change_here(s: Spot) -> Change needs { Forge } fails { Stopped } {
+    let .Some(branch) = s.c.branch else { fail Stopped { why: "HEAD is not on a branch; pass a URL" } }
+    let found = Forge.change_from(branch, s.c.head) catch { e => fail read_failure(e) }
+    if found is .Some(change) { return change }
+    fail Stopped { why: "found no pull or merge request from $branch; open one, or pass a URL" }
+}
+
+priv fn find_target(o: WatchOptions, settings: Vec<Setting>, vars: Vec<(str, str)>, deadline: u64, w: std.sys.SignalWatcher) -> Target
+    needs { Git, std.sys.Host }
+    fails { Stopped }
+{
+    let p = locate(PlanRequest { remote: o.remote.clone() }, settings, vars, deadline, w)?
+    let rules: Vec<BotRule> = []
+    let change = provide { Client.Cli(p.caller, w) } {
+        match p.t.forge {
+            .GitHub => provide { Forge.GitHub(p.t, rules) } { change_here(p.spot)? }
+            .GitLab => provide { Forge.GitLab(p.t, rules) } { change_here(p.spot)? }
+        }
+    }
+    Target { project: change.project.clone(), subject: .Change(change.number), ..p.t.clone() }
+}
+
+priv fn watch(o: WatchOptions, w: std.sys.SignalWatcher) -> Report needs { std.sys.Host } fails { Stopped } {
+    let started = std.sys.Clock.now()
     let vars = std.sys.Env.vars()
-    let deadline = started + q.timeout
+    let deadline = started + o.timeout
     provide { Git.Cli(git_env(vars), deadline, w) } {
         let settings = read_settings()?
+        let t: Target = if o.target is .Some(named) { named.clone() } else { find_target(o, settings, vars, deadline, w)? }
+        let q = request_for(o, t, std.sys.Clock.wall().ns) catch { u => fail Stopped { why: u.why.clone() } }
         let rules = bot_rules(settings)
         let caller = open_client(t.forge, t.host, t.project, settings, vars, deadline, w)?
         provide { Client.Cli(caller, w) } {
@@ -192,76 +252,76 @@ priv fn make_plan(q: PlanRequest, w: std.sys.SignalWatcher) -> Plan needs { std.
     let vars = std.sys.Env.vars()
     let now = std.sys.Clock.wall().ns
     let deadline = std.sys.Clock.now() + PLAN_NS
-    let env = git_env(vars)
-    provide { Git.Cli(env, deadline, w) } {
-        let c = read_checkout()?
-        let d = match choose_remote(c, q.remote) {
-            .Found(to) => to.clone()
-            .Unclear(why) => return unclear(c, why)
-        }
-        let settings = read_settings()?
-        let prefs = prefs_for(settings, d.host, d.project)?
-        let kind = choose_kind(d, q.forge, prefs, settings, vars, deadline, w)?
-        let t = Target { forge: kind, host: d.host.clone(), project: d.project.clone(), subject: .Commit(c.head.clone()) }
-        let caller = open_client(kind, d.host, d.project, settings, vars, deadline, w)?
+    provide { Git.Cli(git_env(vars), deadline, w) } {
+        let p = locate(q, read_settings()?, vars, deadline, w)?
         let rules: Vec<BotRule> = []
-        provide { Client.Cli(caller, w) } {
-            match kind {
-                .GitHub => provide { Forge.GitHub(t, rules) } { survey(c, d, kind, prefs, q.base, now)? }
-                .GitLab => provide { Forge.GitLab(t, rules) } { survey(c, d, kind, prefs, q.base, now)? }
+        provide { Client.Cli(p.caller, w) } {
+            match p.t.forge {
+                .GitHub => provide { Forge.GitHub(p.t, rules) } { survey(p.spot, q.base, now)? }
+                .GitLab => provide { Forge.GitLab(p.t, rules) } { survey(p.spot, q.base, now)? }
             }
         }
     }
 }
 
+priv fn say<T: std.Json>(json: bool, report: T, text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(if json { "${std.json.encode(report)}\n" } else { text })?
+}
+
+priv fn alone(argv: Vec<str>) fails { Usage } {
+    if argv.len() > 1 { fail Usage { why: "${argv[0]} takes no arguments" } }
+}
+
 priv fn go(argv: Vec<str>) -> u8 needs { std.sys.Host } fails { Usage, Stopped, std.sys.IoError } {
-    let first: str = if argv.len() > 0 { argv[0].clone() } else { "help" }
+    let first: str = if argv.len() > 0 { argv[0].clone() } else { "" }
+    if argv.contains("--help") || argv.contains("-h") || first == "help" || first.is_empty() {
+        std.sys.Stdio.write_out("${USAGE.trim()}\n")?
+        return if first.is_empty() { 2 } else { 0 }
+    }
     match first {
-        "watch" | "status" => {}
-        "plan" => {
-            let options = parse_plan(argv)?
+        "watch" | "status" => {
+            let o = parse_watch(argv)?
             let w = std.sys.Signals.open([.Int, .Term])?
-            let result = try make_plan(options.request, w)
+            let result = try watch(o, w)
             w.close()?
-            return match move result {
+            match move result {
+                .Ok(report) => {
+                    say(o.json, report, describe(report))?
+                    exit_code(report.outcome)
+                }
+                .Err(e) => fail e
+            }
+        }
+        "plan" => {
+            let o = parse_plan(argv)?
+            let w = std.sys.Signals.open([.Int, .Term])?
+            let result = try make_plan(o.request, w)
+            w.close()?
+            match move result {
                 .Ok(plan) => {
-                    std.sys.Stdio.write_out(if options.json { "${std.json.encode(plan)}\n" } else { describe_plan(plan) })?
+                    say(o.json, plan, describe_plan(plan))?
                     if plan.route is .Blocked { 1 } else { 0 }
                 }
                 .Err(e) => fail e
             }
         }
         "skill" => {
+            alone(argv)?
             std.sys.Stdio.write_out("${SKILL.trim()}\n")?
-            return 0
-        }
-        "help" | "--help" | "-h" => {
-            std.sys.Stdio.write_out("${USAGE.trim()}\n")?
-            return if argv.len() > 0 { 0 } else { 2 }
+            0
         }
         "--version" | "version" => {
+            alone(argv)?
             std.sys.Stdio.write_out("git-ship $VERSION\n")?
-            return 0
+            0
         }
-        other => { fail Usage { why: "unknown command $other" } }
-    }
-    let options = parse_options(argv, std.sys.Clock.wall().ns)?
-    let w = std.sys.Signals.open([.Int, .Term])?
-    let result = try watch(options.request, std.sys.Clock.now(), w)
-    w.close()?
-    match move result {
-        .Ok(report) => {
-            let text = if options.json { "${std.json.encode(report)}\n" } else { describe(report) }
-            std.sys.Stdio.write_out(text)?
-            exit_code(report.outcome)
-        }
-        .Err(e) => fail e
+        other => fail Usage { why: "unknown command $other" }
     }
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
     try { go(std.os.args())? } catch {
-        Usage { why } => { std.sys.Stdio.eprintln("git-ship: $why (see git ship --help)"); 2 }
+        Usage { why } => { std.sys.Stdio.eprintln("git-ship: $why (see git ship help)"); 2 }
         Stopped { why, code } => { std.sys.Stdio.eprintln("git-ship: ${plain(why, 400)}"); code }
         std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("git-ship: io error $path"); 2 }
     }

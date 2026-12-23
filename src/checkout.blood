@@ -143,36 +143,34 @@ pub fn parse_remote(url: str) -> Option<RemotePlace> {
 
 pub struct Destination { remote: str, host: str, project: str }
 
-pub enum Chosen {
-    Found { to: Destination }
-    Unclear { why: Reason }
-}
-
-priv fn destination(r: Remote) -> Chosen {
+priv fn destination(r: Remote) -> Destination fails { Stopped } {
     let found: Option<Destination> = .None
     for url in r.urls {
-        let .Some(p) = parse_remote(url) else { return .Unclear(reason("remote_unsupported", "${r.name} does not name a forge project", .None)) }
+        let .Some(p) = parse_remote(url) else { fail Stopped { why: "the remote ${r.name} does not name a GitHub or GitLab project; see git remote -v" } }
         if found is .Some(before) {
-            if before.host != p.host || before.project != p.project { return .Unclear(reason("ambiguous_remote", "${r.name} pushes to more than one project", .None)) }
+            if before.host != p.host || before.project != p.project { fail Stopped { why: "the remote ${r.name} pushes to more than one project; choose another with --remote" } }
         }
         found = .Some(Destination { remote: r.name.clone(), host: p.host, project: p.project })
     }
-    match move found { .Some(to) => .Found(to), .None => .Unclear(reason("remote_unsupported", "${r.name} has no push URL", .None)) }
+    match move found { .Some(to) => to, .None => fail Stopped { why: "the remote ${r.name} has no push URL" } }
 }
 
-pub fn choose_remote(c: Checkout, asked: Option<str>) -> Chosen {
+pub fn choose_remote(c: Checkout, asked: Option<str>) -> Destination fails { Stopped } {
     let want: Option<str> = if asked.is_some() { asked.clone() } else { c.configured.clone() }
     if want is .Some(name) {
-        for r in c.remotes { if r.name == name { return destination(r) } }
-        return .Unclear(reason("remote_unknown", name, .None))
+        for r in c.remotes { if r.name == name { return destination(r)? } }
+        fail Stopped { why: "there is no remote named $name; see git remote -v" }
     }
-    if c.remotes.is_empty() { return .Unclear(reason("no_remote", "", .None)) }
-    let first = destination(c.remotes[0])
+    if c.remotes.is_empty() { fail Stopped { why: "this checkout has no remote" } }
+    if c.remotes.len() == 1 { return destination(c.remotes[0])? }
+    let first: Option<Destination> = .None
     for r in c.remotes {
-        let same = match (first, destination(r)) { (.Found(a), .Found(b)) => a.host == b.host && a.project == b.project, _ => false }
-        if !same && c.remotes.len() > 1 { return .Unclear(reason("ambiguous_remote", "several remotes and none is configured for pushing; choose one with --remote", .None)) }
+        let unsure = Stopped { why: "this checkout has several remotes; choose one with --remote, or set git config remote.pushDefault" }
+        let d = destination(r) catch { _ => fail unsure }
+        if first is .Some(before) { if before.host != d.host || before.project != d.project { fail unsure } }
+        if first.is_none() { first = .Some(d) }
     }
-    first
+    match move first { .Some(to) => to, .None => fail Stopped { why: "this checkout has no remote" } }
 }
 
 pub struct Distance {
@@ -210,6 +208,13 @@ pub fn measure(c: Checkout, tip: str) -> Distance needs { Git } fails { Stopped 
     }
 }
 
+/// Text that needs no quotes in a shell.
+pub fn is_shell_safe(text: str) -> bool {
+    if text.is_empty() || text.byte(0) == '-' { return false }
+    for part in text.split("/") { if !is_word(part) { return false } }
+    true
+}
+
 /// The last pushed revision of this branch when it has the same files as HEAD but is another commit.
 pub fn same_files_before(c: Checkout, remote: str) -> Option<str> needs { Git } fails { Stopped } {
     let .Some(branch) = c.branch else { return .None }
@@ -223,14 +228,14 @@ pub fn leftovers(change: Snapshot) -> Vec<Reason> needs { Git } fails { Stopped 
     let out: Vec<Reason> = []
     let .Some(source) = change.source else { return out }
     if source.name == change.base { return out }
-    if source.kept { out.push(reason("remote_branch", source.name, .None)) }
+    if source.kept { out.push(reason(.RemoteBranch, source.name, .None)) }
     let branch = "refs/heads/${source.name}"
     if (git_maybe(["rev-parse", "--verify", "--quiet", branch.clone()])? ?? "") != change.head { return out }
-    out.push(reason("local_branch", source.name, .None))
+    out.push(reason(.LocalBranch, source.name, .None))
     let path = ""
     for line in (git_maybe(["worktree", "list", "--porcelain"])? ?? "").lines() {
         if line.starts_with("worktree ") { path = line[9..line.len()].clone() }
-        if line == "branch $branch" { out.push(reason("worktree", path, .None)) }
+        if line == "branch $branch" { out.push(reason(.Worktree, path, .None)) }
     }
     out
 }
