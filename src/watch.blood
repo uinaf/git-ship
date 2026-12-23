@@ -268,11 +268,13 @@ priv fn after_read(mut s: Watch, snap: Snapshot, now: u64, pause: u64) -> Next n
     s.started_well = true
     if lags(s.expected, snap) && (s.q.once || now - s.started < s.q.patience.appear) {
         start_memory(mut s, snap)?
+        if s.memory is .Some(m) { s.last.cursor = .Some(encode_cursor(s.q.target, m)) }
         note("waiting for the forge to show the pushed head", mut s.shown)
         s.last.outcome = .Pending
         s.last.reasons = [reason(.HeadPending, s.expected.clone() ?? "", .Some(snap.url.clone()))]
         return if s.q.once { .Done } else { .Pause(std.num.min(s.q.interval, RETRY_WAIT_NS)) }
     }
+    let wanted = s.expected.clone()
     let m = remember(mut s, snap)?
     let verdict = if s.landed() { decide_landed(snap) } else { decide(m, snap, s.q.own) }
     let next = advance(m, snap)
@@ -293,6 +295,10 @@ priv fn after_read(mut s: Watch, snap: Snapshot, now: u64, pause: u64) -> Next n
                 return .Done
             }
             if m.head != snap.head { s.last.previous = .Some(m.head.clone()) }
+            if wanted.is_some() && m.head != snap.head {
+                s.last.outcome = .HeadChanged
+                return .Done
+            }
             s.merged = .Some(snap.clone())
             s.hold = Hold { started: now, since: now }
             note("merged; following the landed commit", mut s.shown)

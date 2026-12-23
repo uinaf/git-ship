@@ -14,6 +14,7 @@ SLOW = CLIENTS or "--slow" in sys.argv
 PICKED = [a for a in sys.argv[2:] if not a.startswith("--")]
 A, B, C, M = "a1" * 20, "b2" * 20, "c3" * 20, "d4" * 20
 T0 = "2026-01-02T03:04:05Z"
+NOW = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 FAST = ["--interval", "30ms", "--settle", "90ms", "--appear", "150ms", "--bot-wait", "250ms", "--timeout", "8s"]
 CASES = []
 DENIED = {"_exit": 1, "_err": "gh: Not Found (HTTP 404)\n"}
@@ -212,7 +213,7 @@ def run(name="verify", conclusion="SUCCESS", app=15368, id=1, event="pull_reques
     status = "COMPLETED" if conclusion else "IN_PROGRESS"
     wr = {"databaseId": of or id, "event": event, "workflow": {"databaseId": wf}} if event else None
     return {"__typename": "CheckRun", "databaseId": id, "name": name, "status": status, "conclusion": conclusion,
-            "detailsUrl": f"https://github.com/acme/tool/runs/{id}", "completedAt": None, "checkSuite": {"app": {"databaseId": app}, "branch": {"name": branch}, "workflowRun": wr}, **kw}
+            "detailsUrl": f"https://github.com/acme/tool/runs/{id}", "completedAt": NOW if conclusion else None, "checkSuite": {"app": {"databaseId": app}, "branch": {"name": branch}, "workflowRun": wr}, **kw}
 
 
 def status(context, state):
@@ -663,7 +664,7 @@ def bridge(name, downstream=None, status="success", optional=False):
 
 
 def gl(pipeline=pipe(), jobs=(job(),), merge_status="mergeable", head=A, reviewers=(), discussions=(), **kw):
-    mr = {"state": "opened", "draft": False, "web_url": GL.url, "sha": head, "merge_commit_sha": None, "squash_commit_sha": None, "target_branch": "main", "detailed_merge_status": merge_status, "head_pipeline": pipeline}
+    mr = {"iid": 5, "state": "opened", "draft": False, "web_url": GL.url, "sha": head, "merge_commit_sha": None, "squash_commit_sha": None, "target_branch": "main", "detailed_merge_status": merge_status, "head_pipeline": pipeline}
     more = {k: kw.pop(k) for k in list(kw) if "/" in k or k == "user"}
     mr.update(kw)
     s = {"user": {"username": "me"}, P + "/members/all": [{"id": 1, "username": "dev", "access_level": 30}, {"id": 2, "username": "guest", "access_level": 10}, {"id": 3, "username": "project_9_bot_ab12", "access_level": 20}, {"id": 4, "username": "human-bot", "access_level": 20}],
@@ -696,7 +697,82 @@ def gl_old_pipeline_never_readies_new_head():
 @case
 def gl_merged_result_pipeline():
     parents = {f"projects/11/repository/commits/{M}": {"id": M, "parent_ids": [C, A]}}
-    GL.run([gl(pipe(sha=M), **parents)]).expect(0, "ready", [])
+    for kind in ("merge", "train"):
+        GL.run([gl(pipe(sha=M, ref=f"refs/merge-requests/5/{kind}"), **parents)]).expect(0, "ready", [])
+
+
+@case
+def gl_later_commit_is_not_a_merged_result():
+    parents = {f"projects/11/repository/commits/{B}": {"id": B, "parent_ids": [A]}}
+    for ref in ("topic", "refs/merge-requests/5/head", "refs/merge-requests/55/merge"):
+        GL.run([gl(pipe(sha=B, source="push", ref=ref), **parents)]).expect(0, "ready", ["pipeline_outdated", "no_checks_observed"])
+        GL.run([gl(pipe(sha=B, source="push", ref=ref), merge_status="ci_must_pass", **parents)], "--timeout", "500ms").expect(3, "timeout", ["pipeline_outdated", "pipeline_missing"])
+    other = {f"projects/11/repository/commits/{B}": {"id": B, "parent_ids": [C]}}
+    GL.run([gl(pipe(sha=B, ref="refs/merge-requests/5/merge"), **other)]).expect(0, "ready", ["pipeline_outdated", "no_checks_observed"])
+
+
+@case
+def gl_hidden_reviewers_hold_ready():
+    mr = gl(**{MR + "/reviewers": GL_ABSENT})
+    mr[MR]["reviewers"] = [{"username": "dev"}]
+    GL.run([mr]).expect(1, "attention", ["reviews_hidden"])
+    mr[MR]["reviewers"] = []
+    GL.run([mr]).expect(0, "ready", ["reviews_hidden"])
+
+
+@case
+def gl_skipped_child_is_told():
+    GL.run([gl(**{"projects/11/pipelines/70/bridges": [bridge("child", child("skipped", 71))]})]).expect(0, "ready", ["pipeline_skipped"])
+
+
+@case
+def late_comments_are_not_lost():
+    seen = gh(pull(A, [run()], comments={"nodes": [post("c1", at="2026-01-02T03:30:00Z")]}))
+    late = gh(pull(A, [run()], comments={"nodes": [post("c0", at="2026-01-02T03:25:00Z"), post("c1", at="2026-01-02T03:30:00Z")]}))
+    first = GH.run([seen]).expect(0, "ready", [])
+    GH.run([late], "--since", first.cursor).expect(1, "attention", ["feedback"])
+
+
+@case
+def waiting_for_a_push_keeps_a_cursor():
+    old = gh(pull(A, [run()]))
+    r = GH.run([old], "--head", B, "--appear", "9s", "--timeout", "400ms").expect(3, "timeout", ["head_pending"])
+    assert r.cursor
+    new = gh(pull(B, [run()], comments={"nodes": [post("c1", at="2026-01-02T03:30:00Z")]}))
+    GH.run([new], "--since", r.cursor, "--head", B).expect(1, "attention", ["feedback"])
+
+
+@case
+def usage_errors_are_plain():
+    r = subprocess.run([BIN, "watch", "--\x1b[31mred"], capture_output=True, text=True)
+    assert r.returncode == 2 and "\x1b" not in r.stderr, repr(r.stderr)
+
+
+@case
+def gh_merge_of_another_head_is_not_yours():
+    merged = merge({"graphql:pull:acme/tool:7": pull(A, state="MERGED", mergeCommit={"oid": M})}, landed(M, (), [action()]))
+    GH.run([merged], "--head", B).expect(1, "head_changed", [], previous=B, head=A, landed=M)
+    GH.run([merged], "--head", A).expect(0, "runs_passed", [], landed=M)
+
+
+@case
+def gl_thread_on_a_deleted_line_has_a_place():
+    gone = {"old_path": "a.c", "new_path": "b.c", "old_line": 4, "new_line": None}
+    r = GL.run([gl(discussions=[talk(1, resolvable=True, resolved=False, position=gone)])]).expect(1, "attention", ["unresolved_thread"])
+    assert r.json["reasons"][0]["detail"] == "dev, a.c:4", r.json["reasons"]
+
+
+@case
+def gh_partial_check_rules_count():
+    half = {**OPEN, "repos/acme/tool/branches/main": {"protection": {"enabled": True, "required_status_checks": {"enforcement_level": "everyone", "contexts": ["build"]}}}}
+    GH.run([gh(pull(A, [run()]), half)], "--timeout", "500ms").expect(3, "timeout", ["check_missing"])
+
+
+@case
+def plan_undated_pass_is_not_recent():
+    with Repo() as r:
+        got = r.plan(ghp(r, run(completedAt=None), rules=NEED)).expect(0, "request").json
+        assert got["checks"][0]["action"] == "run", got["checks"]
 
 
 @case
@@ -823,7 +899,7 @@ def gl_self_hosted_tokens():
 @case
 def gl_hostile_shas():
     for bad in ("aaaa\n  - fake\x1b[31m", ":fullpath", A[:39]):
-        for step in (gl(state="merged", merge_commit_sha=bad), gl(pipe(sha=bad))):
+        for step in (gl(state="merged", merge_commit_sha=bad), gl(pipe(sha=bad, ref="refs/merge-requests/5/merge"))):
             r = GL.run([step], js=False)
             assert r.code == 2 and not r.refused and "\x1b" not in r.out + r.err and "fake" not in r.out, (r.out, r.err)
     r = GH.run([gh(pull(A, state="MERGED", mergeCommit={"oid": "{owner}"}))]).expect(2)
@@ -1480,6 +1556,9 @@ def plan_keeps_work_after_landing():
         r.git("config", "ship.https://github.com/acme/tool.keep", "Scan, Deploy")
         got = r.plan(ghp(r, run(), runs=runs, rules=NEED)).expect(0, "verified_fast_forward")
         assert [(a["check"], a["why"]) for a in got.json["after"]] == [("Release", "passed on the current base"), ("Scan", "failed on the current base"), ("Deploy", "kept by git config")]
+        twins = [merge(action(1), {"name": "deploy"}), merge(action(2, "failure", wf=2), {"name": "deploy"})]
+        got = r.plan(ghp(r, run(), runs=twins, rules=NEED)).expect(0, "verified_fast_forward")
+        assert [a["why"] for a in got.json["after"] if a["check"] == "deploy"] == ["passed on the current base", "failed on the current base"], got.json["after"]
 
 
 @case

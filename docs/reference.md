@@ -20,6 +20,8 @@ git ship watch <url> --since <cursor>   # stay quiet about what it already told 
 git ship watch <url> --head <sha>       # you just pushed this commit
 ```
 
+If another commit was merged, `--head` answers `head_changed`.
+
 Each report ends with a cursor. A change that is still ready answers `ready` again.
 
 ## Settings
@@ -61,7 +63,7 @@ review comments always do. Case doesn't matter.
 
 ```sh
 git config --global ship.https://github.com/acme.route request         # never push
-git config --global ship.https://github.com/acme/tool.keep Scan,Deploy # always watch these
+git config --global ship.https://github.com/acme/tool.keep Scan,Deploy # list these after landing
 ```
 
 ## What `ready` means
@@ -77,6 +79,7 @@ blocks the merge, and the checks stayed unchanged for a minute.
   if GitHub still accepts an older one.
 - If the forge hides the rules, you get `requirements_unknown`. GitHub's free plan
   has no rules for private repositories, so none count there.
+- On GitLab, if a review was requested but its state is hidden, `ready` waits.
 - If GitLab made no pipeline for a new head, `ready` says `pipeline_outdated`. A
   skipped pipeline is never a pass.
 - A change in a merge queue, or set to merge by itself, keeps `watch` waiting. If
@@ -92,6 +95,7 @@ blocks the merge, and the checks stayed unchanged for a minute.
 - **GitLab:** comments from members who can push and the project's bots.
 - Comments from everyone else are listed by link under `unread`. Your own are
   listed as `own_feedback`. Add `--own` to wake for them.
+- A comment that shows up to 15 minutes late still counts as new.
 - An approval without a comment and an edited comment don't wake it.
 - An outage doesn't end a watch that has read the change once. It keeps trying
   until the timeout.
@@ -120,6 +124,14 @@ blocks the merge, and the checks stayed unchanged for a minute.
 
 ## Limits
 
+- `status` reads once, so its `ready` doesn't show that the checks stayed
+  unchanged.
+- If a rule needs several approvals, one for the current head is enough for
+  git-ship. GitHub decides about the others.
+- `uncommitted_changes` doesn't cover untracked files or submodules.
+- On GitHub it reads the first 100 requested reviewers and review decisions.
+- A follow-up named in `keep` is a reminder in the plan. `watch` doesn't wait for it.
+- On GitLab, a member removed during a watch stays trusted until it ends.
 - Linux needs glibc 2.34 or newer, such as Debian 12 or Ubuntu 22.04.
 - A classic GitHub token needs the `read:org` scope. `gh auth login` asks for it.
 - On GitHub it reads the last 100 comments and reviews, and the last 50 comments

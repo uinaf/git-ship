@@ -195,7 +195,7 @@ struct GhRule {
 }
 
 @derive(std.Json)
-struct GhClassicChecks { enforcement_level: str, checks: Vec<GhPinned> = [] }
+struct GhClassicChecks { enforcement_level: str, contexts: Vec<str> = [], checks: Vec<GhPinned> = [] }
 
 @derive(std.Json)
 struct GhProtection { enabled: Option<bool>, required_status_checks: Option<GhClassicChecks> }
@@ -390,6 +390,8 @@ priv fn required_checks(active: Vec<GhRule>, got: GhBranch) -> Vec<Rule> {
     if got.protection is .Some(protection) {
         if protection.required_status_checks is .Some(classic) {
             if classic.enforcement_level != "off" {
+                let pins = [need.context.clone() for need in classic.checks]
+                for name in classic.contexts { if !pins.contains(name) { rules.push(Rule { name: name.clone(), producer: .None }) } }
                 for need in classic.checks { rules.push(Rule { name: need.context.clone(), producer: pinned(need.app_id) }) }
             }
         }
@@ -783,7 +785,7 @@ pub fn github_landing(t: Target, branch: Option<str>) -> Landing needs { Client 
     let got = client_get<GhBranch>(path)?
     let .Some(commit) = got.commit else { fail .Transient("the forge returned no commit for ${plain(name, 100)}") }
     if !is_sha(commit.sha) { fail .Transient("the forge returned an unusable base SHA") }
-    let out = Landing { branch: name.clone(), tip: commit.sha.clone(), url: repo.html_url.clone(), archived: repo.archived }
+    let out = Landing { branch: name.clone(), tip: commit.sha.clone(), url: repo.html_url.clone(), archived: repo.archived, dated: true }
     if repo.permissions is .Some(p) { out.can_push = p.push; out.can_branch = p.push; out.can_merge = p.push }
     if has_queue(t, name)? {
         out.queue = true
