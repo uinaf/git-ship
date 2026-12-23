@@ -1,4 +1,4 @@
-<img src="assets/icon.png" alt="" width="96">
+![git-ship — watch PRs and MRs until they need you.](https://uinaf.dev/og/banner/git-ship.png)
 
 # git-ship
 
