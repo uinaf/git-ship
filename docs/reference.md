@@ -1,0 +1,133 @@
+# Reference
+
+`git ship help` lists every option. The [skill](../skills/git-ship/SKILL.md#reasons)
+explains every reason code.
+
+## Exit codes
+
+| Exit | Outcomes |
+|---|---|
+| 0 | `ready`, `runs_passed`, `no_runs_observed`, `nothing_to_land`, or a plan with a route |
+| 1 | `attention`, `head_changed`, `closed`, `runs_failed`, or a `blocked` plan |
+| 2 | Usage, setup, sign-in or client error, explained on stderr |
+| 3 | `timeout`, or `pending` from `status` |
+| 130 | `interrupted` |
+
+## Continue a watch
+
+```sh
+git ship watch <url> --since <cursor>   # stay quiet about what it already told you
+git ship watch <url> --head <sha>       # you just pushed this commit
+```
+
+Each report ends with a cursor. A change that is still ready answers `ready` again.
+
+## Settings
+
+Settings live in your own Git config. A repository's config can make a plan
+stricter. It can't loosen your settings, choose a command or silence a bot.
+
+### Several accounts
+
+Name the command to run for a host, an owner or one project:
+
+```sh
+git config --global ship.https://github.com/acme.command 'env GH_CONFIG_DIR=/Users/you/.config/gh-work gh'
+```
+
+The longest matching URL wins. git-ship splits the command at spaces and doesn't
+use a shell, so put anything longer in a script.
+
+git-ship only contacts `github.com`, `gitlab.com` and hosts you signed in to with
+`gh` or `glab`, or named in `GH_HOST`, `GITLAB_HOST` or a `command`. A link to
+another host stops with an error. If `gh` and `glab` can't tell which forge a host
+runs, set `ship.<url>.forge` to `github` or `gitlab`.
+
+### Noisy bots
+
+A review bot that is working gets five minutes before `ready`. git-ship notices
+a requested review or an eyes reaction. If your bot says so in a comment
+instead, or posts comments nobody needs, name the text once:
+
+```sh
+git config --global --add ship.bot.review-bot.pending 'Review in progress'
+git config --global --add ship.bot.review-bot.ignore 'No issues found'
+```
+
+The bot's comments and reviews that contain the text don't wake `watch`. Inline
+review comments always do. Case doesn't matter.
+
+### Stricter plans
+
+```sh
+git config --global ship.https://github.com/acme.route request         # never push
+git config --global ship.https://github.com/acme/tool.keep Scan,Deploy # always watch these
+```
+
+## What `ready` means
+
+The change is open, its required checks passed on the current head, nothing
+blocks the merge, and the checks stayed unchanged for a minute.
+
+- A check counts only for the current head and, where the rule names one, the
+  right app. A required check that never starts stays pending.
+- An unresolved thread or a requested review holds `ready`, even if the
+  repository doesn't require it.
+- On GitHub, a required review needs an approval that names the current head, even
+  if GitHub still accepts an older one.
+- If the forge hides the rules, you get `requirements_unknown`. GitHub's free plan
+  has no rules for private repositories, so none count there.
+- If GitLab made no pipeline for a new head, `ready` says `pipeline_outdated`. A
+  skipped pipeline is never a pass.
+- A change in a merge queue, or set to merge by itself, keeps `watch` waiting. If
+  the queue drops it, you get `queue_removed`.
+- `status` can't tell "no checks" from "not started yet", so it answers `pending`.
+- `runs_passed` says nothing about whether a deployment works.
+
+## What wakes `watch`
+
+- **GitHub:** comments from owners, members, collaborators, reviewers who can push
+  and bots. GitHub hides private membership, so a member who never reviewed the
+  change can count as an outsider.
+- **GitLab:** comments from members who can push and the project's bots.
+- Comments from everyone else are listed by link under `unread`. Your own are
+  listed as `own_feedback`. Add `--own` to wake for them.
+- An approval without a comment and an edited comment don't wake it.
+- An outage doesn't end a watch that has read the change once. It keeps trying
+  until the timeout.
+
+## What a plan promises
+
+| Route | Meaning |
+|---|---|
+| direct | Push it. No check is required. |
+| verified fast forward | Push it. The required checks passed on this exact commit. |
+| queue | Open a request. When it is ready, add it to the merge queue or train. |
+| request | Open a pull or merge request. |
+| nothing to land | The branch already has this work. |
+
+- A push route needs proof. If the forge hides a rule, or shows one git-ship
+  doesn't know, the plan falls back to a request. Your power to bypass a rule
+  never counts.
+- A check is reused only if it passed on this exact commit. GitHub also wants a
+  pass from the last seven days.
+- git-ship compares with the base the forge reports now. It doesn't fetch, so it
+  may ask you to.
+- Access is that of your `gh` or `glab` account. `git push` may use another one.
+- Signed commits are recognised but not verified.
+- In a fork, the plan is about the fork. If the branch's request goes to the parent
+  project, a note says so.
+
+## Limits
+
+- Linux needs glibc 2.34 or newer, such as Debian 12 or Ubuntu 22.04.
+- A classic GitHub token needs the `read:org` scope. `gh auth login` asks for it.
+- On GitHub it reads the last 100 comments and reviews, and the last 50 comments
+  of each thread.
+- On GitLab, a child pipeline in another project counts by its trigger job. Use
+  `strategy: mirror` or `depend` so the job fails with it.
+- A changed rule can take five minutes to count.
+- `gh` and `glab` don't accept a host with a port, so git-ship doesn't either.
+  GitLab under a subfolder, such as `example.com/gitlab`, isn't supported.
+- `plan` skips the check for uncommitted changes in a checkout that sets its own
+  content filters, because looking would run them.
