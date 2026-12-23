@@ -65,18 +65,15 @@ pub fn gitlab_state(status: str, optional: bool) -> State {
     }
 }
 
-pub fn gitlab_people(c: Caller, t: Target, w: std.sys.SignalWatcher) -> GlPeople
-    needs { std.sys.Process, std.sys.Clock, std.sys.Signals }
-    fails { ReadError }
-{
-    let me = c.get<GlUser>("user", w)?
+pub fn gitlab_people(t: Target) -> GlPeople needs { Client } fails { ReadError } {
+    let me = client_get<GlUser>("user")?
     let insiders: Vec<str> = []
-    match (try c.list<GlMember>("projects/${encoded(t.project)}/members/all", w)) {
+    match (try client_list<GlMember>("projects/${encoded(t.project)}/members/all")) {
         .Ok(members) => {
             for m in members {
                 let trusted = m.access_level >= 30
                 if !trusted && is_bot_name(m.username) {
-                    match (try c.get<GlUser>("users/${m.id}", w)) {
+                    match (try client_get<GlUser>("users/${m.id}")) {
                         .Ok(user) => { trusted = user.bot ?? false }
                         .Err(.Denied(_)) => {}
                         .Err(e) => fail e
@@ -98,13 +95,10 @@ priv fn is_review_note(body: str) -> bool {
     text.starts_with("approved") || text.starts_with("unapproved") || text.starts_with("requested changes")
 }
 
-pub fn gitlab_merge(c: Caller, t: Target, number: u64, people: GlPeople, w: std.sys.SignalWatcher) -> Snapshot
-    needs { std.sys.Process, std.sys.Clock, std.sys.Signals }
-    fails { ReadError }
-{
+pub fn gitlab_merge(t: Target, number: u64, people: GlPeople) -> Snapshot needs { Client } fails { ReadError } {
     let project = "projects/${encoded(t.project)}"
     let base = "$project/merge_requests/$number"
-    let mr = c.get<GlMerge>(base, w)?
+    let mr = client_get<GlMerge>(base)?
     let head: str = mr.sha.clone() ?? ""
     if !is_sha(head) { fail .Transient("the merge request has no head SHA yet") }
     let life: Life = match mr.state { "opened" => .Open, "merged" => .Merged, "locked" => .Open, _ => .Closed }
@@ -124,7 +118,7 @@ pub fn gitlab_merge(c: Caller, t: Target, number: u64, people: GlPeople, w: std.
         let source = "$project"
         if p.project_id is .Some(id) { source = "projects/$id" }
         if !ours {
-            let made = c.get<GlCommit>("$source/repository/commits/${p.sha}", w)?
+            let made = client_get<GlCommit>("$source/repository/commits/${p.sha}")?
             ours = made.parent_ids.contains(head)
         }
         if ours {
@@ -132,7 +126,7 @@ pub fn gitlab_merge(c: Caller, t: Target, number: u64, people: GlPeople, w: std.
             let state = gitlab_state(p.status, false)
             running = state is .Pending
             snap.checks.push(Check { name: "pipeline ${p.id}", sha: head.clone(), state, url: p.web_url.clone() })
-            for j in c.list<GlJob>("$source/pipelines/${p.id}/jobs", w)? {
+            for j in client_list<GlJob>("$source/pipelines/${p.id}/jobs")? {
                 let state = gitlab_state(j.status, j.allow_failure)
                 snap.checks.push(Check { name: j.name.clone(), sha: head.clone(), state, optional: j.allow_failure, url: j.web_url.clone() })
             }
@@ -140,7 +134,7 @@ pub fn gitlab_merge(c: Caller, t: Target, number: u64, people: GlPeople, w: std.
             snap.waits.push(reason("pipeline_outdated", "pipeline ${p.id} ran for another revision", p.web_url))
         }
     } else {
-        match (try c.list<GlPipeline>("$base/pipelines", w)) {
+        match (try client_list<GlPipeline>("$base/pipelines")) {
             .Ok(all) => {
                 for p in all {
                     if p.sha == head {
@@ -168,7 +162,7 @@ pub fn gitlab_merge(c: Caller, t: Target, number: u64, people: GlPeople, w: std.
         other => { snap.blockers.push(reason("merge_blocked", other, link)) }
     }
 
-    for r in c.list<GlReviewer>("$base/reviewers", w)? {
+    for r in client_list<GlReviewer>("$base/reviewers")? {
         match r.state {
             "requested_changes" => { snap.blockers.push(reason("changes_requested", r.user.username, link)) }
             "unreviewed" | "review_started" => {
@@ -180,7 +174,7 @@ pub fn gitlab_merge(c: Caller, t: Target, number: u64, people: GlPeople, w: std.
 
     let unresolved: u64 = 0
     let thread_url: Option<str> = .None
-    for d in c.list<GlDiscussion>("$base/discussions", w)? {
+    for d in client_list<GlDiscussion>("$base/discussions")? {
         let open = false
         for n in d.notes {
             let url: Option<str> = .Some("${mr.web_url}#note_${n.id}")
@@ -198,19 +192,16 @@ pub fn gitlab_merge(c: Caller, t: Target, number: u64, people: GlPeople, w: std.
     snap
 }
 
-pub fn gitlab_commit(c: Caller, t: Target, sha: str, branch: Option<str>, viewer: str, w: std.sys.SignalWatcher) -> Snapshot
-    needs { std.sys.Process, std.sys.Clock, std.sys.Signals }
-    fails { ReadError }
-{
+pub fn gitlab_commit(t: Target, sha: str, branch: Option<str>, viewer: str) -> Snapshot needs { Client } fails { ReadError } {
     let project = "projects/${encoded(t.project)}"
-    let commit = c.get<GlCommit>("$project/repository/commits/$sha", w)?
+    let commit = client_get<GlCommit>("$project/repository/commits/$sha")?
     if commit.id != sha { fail .Transient("the forge returned another commit") }
     let snap = Snapshot { viewer: viewer.clone(), url: commit.web_url.clone() ?? "", life: .Merged, head: sha.clone(), landed: .Some(sha.clone()) }
     let query = "$project/pipelines?sha=$sha"
     if branch is .Some(name) { query = "$query&ref=${encoded(name)}" }
     let found: Vec<Latest> = []
     for path in [query, "$query&source=parent_pipeline"] {
-        for p in c.list<GlPipeline>(path, w)? {
+        for p in client_list<GlPipeline>(path)? {
             let source: str = p.source.clone() ?? ""
             if p.sha != sha || source == "schedule" { continue }
             if branch.is_some() && (source == "web" || source == "merge_request_event") { continue }
@@ -221,4 +212,18 @@ pub fn gitlab_commit(c: Caller, t: Target, sha: str, branch: Option<str>, viewer
     }
     for f in found { snap.checks.push(f.check.clone()) }
     snap
+}
+
+priv fn known_people(t: Target, cache: view std.sync.Shared<std.sync.Mutex<Option<GlPeople>>>) -> GlPeople needs { Client } fails { ReadError } {
+    let known = cache.with_mutex(|mut seen| seen.clone())
+    if known is .Some(people) { return people }
+    let people = gitlab_people(t)?
+    cache.with_mutex(|mut seen| { seen = .Some(people.clone()) })
+    people
+}
+
+pub layer Forge.GitLab(t: view Target): Forge needs { Client } {
+    let cache: std.sync.Shared<std.sync.Mutex<Option<GlPeople>>> = std.sync.Shared.new_mutex<Option<GlPeople>>(.None)
+    fn change(number: u64) -> Snapshot fails { ReadError } { gitlab_merge(t, number, known_people(t, cache)?)? }
+    fn commit(sha: str, branch: Option<str>) -> Snapshot fails { ReadError } { gitlab_commit(t, sha, branch, known_people(t, cache)?.viewer)? }
 }

@@ -8,13 +8,13 @@ MUTANTS = [
     ("ignore the expected head", "watch.blood", ".Some(want) => snap.life is .Open && snap.head != want", ".Some(_) => false", "gh_expected_head"),
     ("accept any app", "decide.blood", "=> want == got", "=> want == got || true", "gh_wrong_app_does_not_count"),
     ("trust hidden rules", "decide.blood", "if snap.required is .None { blockers", "if false { blockers", "gh_hidden_rules_are_unknown"),
-    ("swallow feedback on push", "watch.blood", ".Some(encode_cursor(t, Memory { head: snap.head.clone(), ..m.clone() }))", ".Some(next)", "gh_push_does_not_swallow_feedback"),
+    ("swallow feedback on push", "watch.blood", ".Some(encode_cursor(s.q.target, Memory { head: snap.head.clone(), ..m.clone() }))", ".Some(seen)", "gh_push_does_not_swallow_feedback"),
     ("wake for strangers", "decide.blood", "if a.trusted && is_news", "if is_news", "gh_outsider_never_wakes"),
     ("skip settling", "decide.blood", "quiet < p.settle || ", "", "gh_ready"),
     ("leave the process group", "process.blood", "{ stdin: .Null,", "{ stdin: .Null, own_group: false,", "gh_interrupt_keeps_cursor"),
     ("keep foreign tokens", "process.blood", ".Some(name) => name != host, .None => host != \"gitlab.com\"", ".Some(_) => false, .None => false", "gl_self_hosted_tokens"),
     ("accept a foreign cursor", "cursor.blood", " || wire.target != t.key()", "", "cursors_are_scoped"),
-    ("read one page", "snapshot.blood", "if n < PAGE_SIZE { return all }", "if n < PAGE_SIZE || true { return all }", "gl_long_lists"),
+    ("read one page", "client.blood", "if n < PAGE_SIZE { return all }", "if n < PAGE_SIZE || true { return all }", "gl_long_lists"),
     ("print escapes", "process.blood", "if c >= 32 && ", "if ", "text_output"),
 ]
 alive = []

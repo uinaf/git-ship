@@ -1,0 +1,81 @@
+namespace gitship
+
+pub enum ReadError {
+    Cancelled
+    TimedOut
+    RateLimited { why: str }
+    Transient { why: str }
+    Denied { why: str }
+    Fatal { why: str }
+}
+
+/// Read-only access to one forge through its signed-in command line client.
+pub service Client {
+    fn api(args: Vec<str>) -> std.bytes.Bytes fails { ReadError }
+}
+
+pub struct Caller {
+    pub program: str
+    pub host: str
+    pub env: Vec<str>
+    pub deadline: u64
+}
+
+pub layer Client.Cli(c: view Caller, w: view std.sys.SignalWatcher): Client needs { std.sys.Process, std.sys.Clock, std.sys.Signals } {
+    fn api(args: Vec<str>) -> std.bytes.Bytes fails { ReadError } {
+        let all: Vec<str> = ["api", "--hostname", c.host.clone()]
+        for a in args { all.push(a.clone()) }
+        call(c.program, all, c.env, c.deadline, w) catch { e => fail classify(e) }
+    }
+}
+
+pub fn classify(e: CallError) -> ReadError {
+    match e {
+        .Cancelled => .Cancelled
+        .TimedOut => .TimedOut
+        .Start(program) => .Fatal("cannot run $program; install it and sign in")
+        .Read => .Transient("lost the connection to the forge client")
+        .TooLarge => .Fatal("the forge response is larger than 16 MiB")
+        .Exit { code, message } => {
+            let text = message.ascii_lower_str()
+            if text.contains("rate limit") || text.contains("http 429") || text.contains("too many requests") {
+                return .RateLimited(message.clone())
+            }
+            if code == 4 || text.contains("http 401") || text.contains("auth login") { return .Fatal("not signed in: $message") }
+            if text.contains("http 403") || text.contains("http 404") || text.contains("could not resolve to a") || text.contains("not accessible") {
+                return .Denied(message.clone())
+            }
+            .Transient(message.clone())
+        }
+    }
+}
+
+pub fn decode<T: std.Json>(bytes: std.bytes.Bytes) -> T fails { ReadError } {
+    std.json.decode_bytes<T>(bytes.view_of()) catch { e => fail ReadError.Transient("unexpected forge response: ${plain(e.format(), 200)}") }
+}
+
+pub fn client_get<T: std.Json>(path: str) -> T needs { Client } fails { ReadError } {
+    let bytes = Client.api([path.clone()])?
+    decode<T>(bytes)?
+}
+
+const PAGE_SIZE: u64 = 100
+const PAGE_LIMIT: u64 = 50
+
+pub fn client_list<T: std.Json>(path: str) -> Vec<T> needs { Client } fails { ReadError } {
+    let all: Vec<T> = []
+    let join = if path.contains("?") { "&" } else { "?" }
+    for page in 1..=PAGE_LIMIT {
+        let items = client_get<Vec<T>>("$path${join}per_page=$PAGE_SIZE&page=$page")?
+        let n = items.len()
+        for item in move items { all.push(item) }
+        if n < PAGE_SIZE { return all }
+    }
+    fail .Fatal("the forge returned more than ${PAGE_SIZE * PAGE_LIMIT} items for one list")
+}
+
+pub fn encoded(text: str) -> str {
+    let out = ""
+    std.url.encode_component(mut out, text)
+    out
+}

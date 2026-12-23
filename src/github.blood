@@ -258,13 +258,10 @@ priv fn pinned(id: Option<i64>) -> Option<u64> {
     match id { .Some(n) => if n > 0 { .Some(n.to_u64()) } else { .None }, .None => .None }
 }
 
-priv fn github_rules(c: Caller, t: Target, base: str, w: std.sys.SignalWatcher) -> Vec<Rule>
-    needs { std.sys.Process, std.sys.Clock, std.sys.Signals }
-    fails { ReadError }
-{
+priv fn github_rules(t: Target, base: str) -> Vec<Rule> needs { Client } fails { ReadError } {
     let rules: Vec<Rule> = []
     let branch = encoded(base)
-    for r in c.list<GhRule>("repos/${t.project}/rules/branches/$branch", w)? {
+    for r in client_list<GhRule>("repos/${t.project}/rules/branches/$branch")? {
         if r.kind != "required_status_checks" { continue }
         if r.parameters is .Some(p) {
             for need in p.required_status_checks {
@@ -272,7 +269,7 @@ priv fn github_rules(c: Caller, t: Target, base: str, w: std.sys.SignalWatcher) 
             }
         }
     }
-    let got = c.get<GhBranch>("repos/${t.project}/branches/$branch", w)?
+    let got = client_get<GhBranch>("repos/${t.project}/branches/$branch")?
     if got.protection is .Some(protection) {
         if protection.required_status_checks is .Some(classic) {
             if classic.enforcement_level != "off" {
@@ -283,10 +280,7 @@ priv fn github_rules(c: Caller, t: Target, base: str, w: std.sys.SignalWatcher) 
     rules
 }
 
-priv fn graphql(c: Caller, t: Target, query: str, vars: Vec<str>, w: std.sys.SignalWatcher) -> GhData
-    needs { std.sys.Process, std.sys.Clock, std.sys.Signals }
-    fails { ReadError }
-{
+priv fn graphql(t: Target, query: str, vars: Vec<str>) -> GhData needs { Client } fails { ReadError } {
     let slash = t.project.find("/") ?? 0
     let owner: str = t.project[0..slash].clone()
     let repo: str = t.project[slash + 1..t.project.len()].clone()
@@ -295,7 +289,7 @@ priv fn graphql(c: Caller, t: Target, query: str, vars: Vec<str>, w: std.sys.Sig
         args.push(if v.starts_with("number=") { "-F" } else { "-f" })
         args.push(v.clone())
     }
-    let response = decode<GhResponse>(c.api(args, w)?)?
+    let response = decode<GhResponse>(Client.api(args)?)?
     response.data
 }
 
@@ -336,10 +330,7 @@ priv fn pull_blockers(p: GhPull, head: str) -> Vec<Reason> {
     out
 }
 
-pub fn github_pull(c: Caller, t: Target, number: u64, w: std.sys.SignalWatcher) -> Snapshot
-    needs { std.sys.Process, std.sys.Clock, std.sys.Signals }
-    fails { ReadError }
-{
+pub fn github_pull(t: Target, number: u64) -> Snapshot needs { Client } fails { ReadError } {
     let query = """
 query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:String){viewer{__typename login} repository(owner:$$owner,name:$$repo){pullRequest(number:$$number){url state isDraft mergeStateStatus reviewDecision headRefOid baseRefName mergeCommit{oid} potentialMergeCommit{oid parents(first:2){nodes{oid}} statusCheckRollup{contexts(first:100){@CONTEXTS}}} commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100,after:$$checks){@CONTEXTS}}}}} reviewRequests(first:100){nodes{requestedReviewer{__typename ...on User{login} ...on Bot{login} ...on Team{slug} ...on Mannequin{login}}}} reviews(last:100){nodes{@AUTHORED state submittedAt url}} latestOpinionatedReviews(first:100){nodes{@AUTHORED state url commit{oid}}} comments(last:100){nodes{@AUTHORED publishedAt url}} reviewThreads(first:100,after:$$threads){pageInfo{hasNextPage endCursor} nodes{isResolved comments(last:50){nodes{@AUTHORED publishedAt url}}}}}}}
 """
@@ -356,7 +347,7 @@ query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:Str
         let vars: Vec<str> = ["number=$number"]
         if !checks_after.is_empty() { vars.push("checks=$checks_after") }
         if !threads_after.is_empty() { vars.push("threads=$threads_after") }
-        let data = graphql(c, t, query, vars, w)?
+        let data = graphql(t, query, vars)?
         let .Some(repository) = data.repository else { fail .Denied("the repository is not visible") }
         let .Some(p) = repository.pull_request else { fail .Denied("the pull request is not visible") }
         let first = head.is_empty()
@@ -411,7 +402,7 @@ query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:Str
         for r in p.review_requests.nodes {
             if r.requested_reviewer is .Some(a) { if a.kind == "Bot" { snap.bots.push(login(.Some(a.clone()))) } }
         }
-        snap.required = match (try github_rules(c, t, p.base_ref_name, w)) {
+        snap.required = match (try github_rules(t, p.base_ref_name)) {
             .Ok(rules) => if required_known { .Some(rules.clone()) } else { .None }
             .Err(.Denied(_)) => .None
             .Err(e) => fail e
@@ -421,17 +412,15 @@ query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:Str
     fail .Fatal("the pull request has more checks or threads than git-ship reads")
 }
 
-pub fn github_commit(c: Caller, t: Target, sha: str, landed: bool, w: std.sys.SignalWatcher) -> Snapshot
-    needs { std.sys.Process, std.sys.Clock, std.sys.Signals }
-    fails { ReadError }
-{
+pub fn github_commit(t: Target, sha: str, branch: Option<str>) -> Snapshot needs { Client } fails { ReadError } {
+    let landed = branch.is_some()
     let query = """
 query($$owner:String!,$$repo:String!,$$sha:GitObjectID!,$$checks:String){viewer{__typename login} repository(owner:$$owner,name:$$repo){object(oid:$$sha){...on Commit{oid url statusCheckRollup{contexts(first:100,after:$$checks){@CONTEXTS}}}}}}
 """
     query = query.replace("@CONTEXTS", CONTEXTS).trim()
     let found: Vec<Latest> = []
     for page in 1..=PAGE_LIMIT {
-        let runs = c.get<GhRuns>("repos/${t.project}/actions/runs?head_sha=$sha&per_page=$PAGE_SIZE&page=$page", w)?
+        let runs = client_get<GhRuns>("repos/${t.project}/actions/runs?head_sha=$sha&per_page=$PAGE_SIZE&page=$page")?
         for r in runs.workflow_runs {
             if r.event == "schedule" { continue }
             if landed && (r.event == "workflow_dispatch" || r.event == "pull_request" || r.event == "pull_request_target") { continue }
@@ -446,7 +435,7 @@ query($$owner:String!,$$repo:String!,$$sha:GitObjectID!,$$checks:String){viewer{
     for _page in 0..PAGE_LIMIT {
         let vars: Vec<str> = ["sha=$sha"]
         if !after.is_empty() { vars.push("checks=$after") }
-        let data = graphql(c, t, query, vars, w)?
+        let data = graphql(t, query, vars)?
         let .Some(repository) = data.repository else { fail .Denied("the repository is not visible") }
         let .Some(commit) = repository.object else { fail .Denied("the commit is not visible") }
         if commit.oid != sha { fail .Transient("the forge returned another commit") }
@@ -462,4 +451,9 @@ query($$owner:String!,$$repo:String!,$$sha:GitObjectID!,$$checks:String){viewer{
         return snap
     }
     fail .Fatal("the commit has more checks than git-ship reads")
+}
+
+pub layer Forge.GitHub(t: view Target): Forge needs { Client } {
+    fn change(number: u64) -> Snapshot fails { ReadError } { github_pull(t, number)? }
+    fn commit(sha: str, branch: Option<str>) -> Snapshot fails { ReadError } { github_commit(t, sha, branch)? }
 }
