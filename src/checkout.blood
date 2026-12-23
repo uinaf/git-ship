@@ -208,11 +208,15 @@ pub fn measure(c: Checkout, tip: str) -> Distance needs { Git } fails { Stopped 
     }
 }
 
-/// Text that needs no quotes in a shell.
-pub fn is_shell_safe(text: str) -> bool {
-    if text.is_empty() || text.byte(0) == '-' { return false }
-    for part in text.split("/") { if !is_word(part) { return false } }
-    true
+/// Text as one shell word. Nothing means that no quoting makes it safe to show and to run.
+pub fn shell_word(text: str) -> Option<str> {
+    if text.is_empty() || text.byte(0) == '-' || text.contains("'") || plain(text, text.len() + 1) != text { return .None }
+    let easy = for i in 0..text.len() {
+        let c = text.byte(i)
+        if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || "-_./+@,:".contains(text[i..i + 1]) { continue }
+        break false
+    } else { true }
+    .Some(if easy { text.clone() } else { "'$text'" })
 }
 
 /// The last pushed revision of this branch when it has the same files as HEAD but is another commit.

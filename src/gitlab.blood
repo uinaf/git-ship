@@ -33,6 +33,7 @@ struct GlMerge {
     source_project_id: Option<u64>
     target_project_id: Option<u64>
     merge_when_pipeline_succeeds: Option<bool>
+    has_conflicts: Option<bool>
 }
 
 @derive(std.Json)
@@ -120,7 +121,9 @@ struct GlApproval { approvals_required: u64, protected_branches: Vec<GlPattern> 
 
 struct GlRole { me: GlUser, level: u64 }
 
-pub struct GlPeople { viewer: str, insiders: Vec<str>, hidden: bool = false }
+pub struct GlPeople { viewer: str, asked: Vec<u64> = [], insiders: Vec<str> = [], hidden: bool = false }
+
+const AUTHORS_AT_ONCE: u64 = 50
 
 pub fn gitlab_state(status: str, optional: bool) -> State {
     match status {
@@ -131,28 +134,40 @@ pub fn gitlab_state(status: str, optional: bool) -> State {
     }
 }
 
-pub fn gitlab_people(t: Target) -> GlPeople needs { Client } fails { ReadError } {
-    let me = client_get<GlUser>("user")?
-    let insiders: Vec<str> = []
-    let hidden = false
-    match (try client_list<GlMember>("projects/${encoded(t.project)}/members/all")) {
-        .Ok(members) => {
-            for m in members {
-                let trusted = m.access_level >= 30
-                if !trusted && is_bot_name(m.username) {
-                    match (try client_get<GlUser>("users/${m.id}")) {
-                        .Ok(user) => { trusted = user.bot ?? false }
-                        .Err(.Denied(_)) => {}
-                        .Err(e) => fail e
-                    }
-                }
-                if trusted { insiders.push(m.username.clone()) }
-            }
+/// Finds out which of these authors belong to the project. Projects can have thousands of members, so it asks only for these.
+priv fn meet_authors(t: Target, all: Vec<GlDiscussion>, mut people: GlPeople) needs { Client } fails { ReadError } {
+    let fresh: Vec<u64> = []
+    for d in all {
+        for n in d.notes {
+            if n.author.username == people.viewer { continue }
+            let id = n.author.id ?? 0
+            if people.asked.contains(id) { continue }
+            people.asked.push(id)
+            if n.author.username.ascii_lower_str() == "gitlabduo" { people.insiders.push(n.author.username.clone()) } else if id != 0 { fresh.push(id) }
         }
-        .Err(.Denied(_)) => { hidden = true }
-        .Err(e) => fail e
     }
-    GlPeople { viewer: me.username, insiders, hidden }
+    let at: u64 = 0
+    while at < fresh.len() {
+        let query = ""
+        for _i in 0..AUTHORS_AT_ONCE {
+            if at == fresh.len() { break }
+            query.push("${if query.is_empty() { "?" } else { "&" }}user_ids%5B%5D=${fresh[at]}")
+            at += 1
+        }
+        match (try client_list<GlMember>("projects/${encoded(t.project)}/members/all$query")) {
+            .Ok(members) => { for m in members { if is_insider(m)? { people.insiders.push(m.username.clone()) } } }
+            .Err(.Denied(_)) => {
+                people.hidden = true
+                return
+            }
+            .Err(e) => fail e
+        }
+    }
+}
+
+priv fn is_insider(m: GlMember) -> bool needs { Client } fails { ReadError } {
+    if m.access_level >= 30 { return true }
+    is_bot(GlUser { id: .Some(m.id), username: m.username.clone(), bot: .None })?
 }
 
 /// Anyone can call an account "review-bot", so a name is only a reason to ask.
@@ -248,8 +263,17 @@ priv fn add_pipeline(mr: GlMerge, project: str, base: str, status: str, mut snap
     GlProgress { current, running }
 }
 
-priv fn add_merge_state(status: str, draft: bool, at: GlProgress, mut snap: Snapshot) {
+priv fn add_merge_state(status: str, mr: GlMerge, at: GlProgress, mut snap: Snapshot) {
     let link: Option<str> = .Some(snap.url.clone())
+    let draft = mr.draft ?? false
+    let asked = false
+    let talking = false
+    for b in snap.blockers {
+        if b.code == .ChangesRequested { asked = true }
+        if b.code == .UnresolvedThread || b.code == .UntrustedThread { talking = true }
+    }
+    let computing = status == "unchecked" || status == "checking" || status == "preparing"
+    if status == "conflict" || (!computing && (mr.has_conflicts ?? false)) { snap.urgent.push(reason(.Conflicts, "", link)) }
     match status {
         "mergeable" => {}
         "unchecked" | "checking" | "preparing" | "approvals_syncing" => { snap.waits.push(reason(.MergeStateComputing, status, .None)) }
@@ -257,7 +281,9 @@ priv fn add_merge_state(status: str, draft: bool, at: GlProgress, mut snap: Snap
         "ci_must_pass" if !at.current || at.running => { snap.waits.push(reason(.PipelineMissing, "", link)) }
         "ci_must_pass" => { snap.blockers.push(reason(.RulesUnmet, "ci must pass", link)) }
         "draft_status" if draft => {}
-        "conflict" => { snap.urgent.push(reason(.Conflicts, "", link)) }
+        "conflict" => {}
+        "requested_changes" => { if !asked { snap.blockers.push(reason(.ChangesRequested, "", link)) } }
+        "discussions_not_resolved" if talking => {}
         "need_rebase" => { snap.blockers.push(reason(.BehindBase, "", link)) }
         "not_approved" => { snap.blockers.push(reason(.ReviewRequired, "", link)) }
         other => { snap.blockers.push(reason(.MergeBlocked, other, link)) }
@@ -286,10 +312,10 @@ priv fn add_reviewers(base: str, mut snap: Snapshot) needs { Client } fails { Re
     }
 }
 
-priv fn add_talk(base: str, people: GlPeople, mut snap: Snapshot) -> Vec<BotNote> needs { Client } fails { ReadError } {
+priv fn add_talk(all: Vec<GlDiscussion>, people: GlPeople, mut snap: Snapshot) -> Vec<BotNote> fails { ReadError } {
     let notes: Vec<BotNote> = []
     let threads: Vec<OpenThread> = []
-    for d in client_list<GlDiscussion>("$base/discussions")? {
+    for d in all {
         let open: Option<OpenThread> = .None
         let outsiders = false
         for n in d.notes {
@@ -315,7 +341,7 @@ priv fn add_talk(base: str, people: GlPeople, mut snap: Snapshot) -> Vec<BotNote
     notes
 }
 
-pub fn gitlab_merge(t: Target, number: u64, people: GlPeople, rules: Vec<BotRule>) -> Snapshot needs { Client } fails { ReadError } {
+pub fn gitlab_merge(t: Target, number: u64, mut people: GlPeople, rules: Vec<BotRule>) -> Snapshot needs { Client } fails { ReadError } {
     let project = "projects/${encoded(t.project)}"
     let base = "$project/merge_requests/$number"
     let mr = client_get<GlMerge>(base)?
@@ -338,14 +364,17 @@ pub fn gitlab_merge(t: Target, number: u64, people: GlPeople, rules: Vec<BotRule
             snap.source = .Some(Source { name: name.clone(), kept })
         }
     }
+    let talk = client_list<GlDiscussion>("$base/discussions")?
+    meet_authors(t, talk, mut people)?
+    let notes = add_talk(talk, people, mut snap)?
     if !(life is .Open) { return snap }
     let link: Option<str> = .Some(mr.web_url.clone())
     if mr.draft ?? false { snap.blockers.push(reason(.Draft, "", link)) }
 
     let status: str = mr.detailed_merge_status.clone() ?? "unknown"
     let at = add_pipeline(mr, project, base, status, mut snap)?
-    add_merge_state(status, mr.draft ?? false, at, mut snap)
     add_reviewers(base, mut snap)?
+    add_merge_state(status, mr, at, mut snap)
     if people.hidden { snap.blockers.push(reason(.MembersHidden, "the forge did not show whose feedback to trust", link)) }
 
     let awards: Vec<GlAward> = []
@@ -357,7 +386,6 @@ pub fn gitlab_merge(t: Target, number: u64, people: GlPeople, rules: Vec<BotRule
     }
     for a in awards { if instant(a.created_at)? >= head_at { add_bot(mut snap, a.user.username) } }
 
-    let notes = add_talk(base, people, mut snap)?
     apply_bot_rules(mut snap, notes, rules, head_at)
     if (mr.merge_when_pipeline_succeeds ?? false) && snap.blockers.is_empty() { snap.waits.push(reason(.AutoMerge, "", link)) }
     snap
@@ -407,10 +435,10 @@ pub fn gitlab_commit(t: Target, sha: str, branch: Option<str>, viewer: str) -> S
     snap
 }
 
-priv fn known_people(t: Target, cache: view std.sync.Shared<std.sync.Mutex<Option<GlPeople>>>) -> GlPeople needs { Client } fails { ReadError } {
+priv fn known_people(cache: view std.sync.Shared<std.sync.Mutex<Option<GlPeople>>>) -> GlPeople needs { Client } fails { ReadError } {
     let known = cache.with_mutex(|mut seen| seen.clone())
     if known is .Some(people) { return people }
-    let people = gitlab_people(t)?
+    let people = GlPeople { viewer: client_get<GlUser>("user")?.username }
     cache.with_mutex(|mut seen| { seen = .Some(people.clone()) })
     people
 }
@@ -555,8 +583,13 @@ pub fn gitlab_evidence(t: Target, sha: str) -> Option<Vec<Check>> needs { Client
 
 pub layer Forge.GitLab(t: view Target, rules: view Vec<BotRule>): Forge needs { Client } {
     let cache: std.sync.Shared<std.sync.Mutex<Option<GlPeople>>> = std.sync.Shared.new_mutex<Option<GlPeople>>(.None)
-    fn change(number: u64) -> Snapshot fails { ReadError } { gitlab_merge(t, number, known_people(t, cache)?, rules)? }
-    fn commit(sha: str, branch: Option<str>) -> Snapshot fails { ReadError } { gitlab_commit(t, sha, branch, known_people(t, cache)?.viewer)? }
+    fn change(number: u64) -> Snapshot fails { ReadError } {
+        let people = known_people(cache)?
+        let snap = gitlab_merge(t, number, mut people, rules)?
+        cache.with_mutex(|mut seen| { seen = .Some(people.clone()) })
+        snap
+    }
+    fn commit(sha: str, branch: Option<str>) -> Snapshot fails { ReadError } { gitlab_commit(t, sha, branch, known_people(cache)?.viewer)? }
     fn landing(branch: Option<str>) -> Landing fails { ReadError } { gitlab_landing(t, branch)? }
     fn change_from(branch: str, sha: str) -> Option<Change> fails { ReadError } { gitlab_change_from(t, branch, sha)? }
     fn evidence(sha: str) -> Option<Vec<Check>> fails { ReadError } { gitlab_evidence(t, sha)? }

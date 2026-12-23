@@ -10,6 +10,7 @@ pub enum State { Pending, Passed, Failed, Manual }
 @derive(Copy, Eq, std.Json)
 @std.Json(rename_all: "snake_case")
 pub enum Code {
+    ForgeUnavailable
     ApprovalOutdated
     Archived
     AutoMerge

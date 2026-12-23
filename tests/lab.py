@@ -46,11 +46,13 @@ class Forge(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def answer(self, code, body):
+    def answer(self, code, body, link=None):
         data = json.dumps(body).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
+        if link:
+            self.send_header("Link", link)
         self.end_headers()
         self.wfile.write(data)
 
@@ -66,7 +68,11 @@ class Forge(http.server.BaseHTTPRequestHandler):
         if isinstance(r, dict) and "_exit" in r:
             code = re.search(r"HTTP (\d+)", r.get("_err", ""))
             return self.answer(int(code[1]) if code else 500, {"message": "refused by the lab"})
-        self.answer(200, r)
+        at = re.search(r"([?&])page=(\d+)$", key)
+        base, n = (key[:at.start()], int(at[2])) if at else (key, 1)
+        after = f"{base}{'&' if '?' in base else '?'}page={n + 1}"
+        more = route(self.lab["steps"], [], self.lab["state"], after) is not MISSING
+        self.answer(200, r, f'<https://localhost/{urllib.parse.quote(after)}>; rel="next"' if more else None)
 
     def do_GET(self):
         if "s3cret" not in (self.headers.get("Authorization") or "") + (self.headers.get("PRIVATE-TOKEN") or ""):
@@ -74,6 +80,7 @@ class Forge(http.server.BaseHTTPRequestHandler):
         for prefix in ("/api/v3/", "/api/v4/"):
             if self.path.startswith(prefix):
                 key = urllib.parse.unquote(self.path[len(prefix):]).replace("per_page=100&", "")
+                key = re.sub(r"user_ids\[\]=\d+&", "", key)
                 return self.reply(re.sub(r"[?&]page=1$", "", key))
         self.refuse("unknown path")
 
@@ -668,7 +675,7 @@ def gl(pipeline=pipe(), jobs=(job(),), merge_status="mergeable", head=A, reviewe
 
 
 def talk(id, login="dev", body="hi", system=False, at="2026-01-02T03:04:05.123+03:00", **kw):
-    return {"notes": [{"id": id, "body": body, "author": {"username": login}, "created_at": at, "system": system, **kw}]}
+    return {"notes": [{"id": id, "body": body, "author": {"id": {"dev": 1, "guest": 2, "project_9_bot_ab12": 3, "human-bot": 4}.get(login, 77), "username": login}, "created_at": at, "system": system, **kw}]}
 
 
 @case
@@ -754,6 +761,32 @@ def gl_long_lists():
     page2 = {MR + "/discussions?page=2": [talk(500, resolvable=True, resolved=False)]}
     r = GL.run([gl(discussions=[talk(n) for n in range(100)], **page2)]).expect(1, "attention", ["unresolved_thread"])
     assert MR + "/discussions?page=2" in r.calls
+    r = GL.run([gl(discussions=[talk(1)], **page2)]).expect(1, "attention", ["unresolved_thread"])
+    assert len([c for c in r.calls if "members" in c]) == 1
+    assert not [c for c in GL.run([gl()]).expect(0, "ready", []).calls if "members" in c]
+
+
+@case
+def gl_feedback_survives_the_end():
+    busy = gl(pipe("running"), [job(status="running")], "ci_still_running")
+    GL.run([busy, gl(state="closed", discussions=[talk(9)])]).expect(1, "closed", ["feedback"])
+
+
+@case
+def gl_names_the_real_blocker():
+    GL.run([gl(merge_status="requested_changes")]).expect(1, "attention", ["changes_requested"])
+    GL.run([gl(merge_status="requested_changes", reviewers=[{"state": "requested_changes", "user": {"id": 1, "username": "dev"}}])]).expect(1, "attention", ["changes_requested"])
+    GL.run([gl(merge_status="discussions_not_resolved", discussions=[talk(1, resolvable=True, resolved=False)])]).expect(1, "attention", ["unresolved_thread"])
+    GL.run([gl(merge_status="discussions_not_resolved")]).expect(1, "attention", ["merge_blocked"])
+    GL.run([gl(pipe("running"), [job(status="running")], "ci_still_running", has_conflicts=True)]).expect(1, "attention", ["conflicts"])
+    GL.run([gl(merge_status="checking", has_conflicts=True), gl()]).expect(0, "ready", [])
+    GL.run([gl(discussions=[talk(1, "GitLabDuo", resolvable=True, resolved=False)])]).expect(1, "attention", ["unresolved_thread"])
+
+
+@case
+def timeout_says_why():
+    limited = {"graphql:pull:acme/tool:7": {"_exit": 1, "_err": "gh: API rate limit exceeded (HTTP 429)\n"}}
+    GH.run([limited], "--timeout", "500ms").expect(3, "timeout", ["forge_unavailable"])
 
 
 @case
@@ -846,7 +879,7 @@ def skill_and_help():
     for a in (["--help"], ["help"], ["-h"], ["watch", "--help"], ["plan", "-h"], ["skill", "--help"]):
         assert out(*a).returncode == 0 and "git ship watch" in out(*a).stdout, a
     assert out().returncode == 2 and out("--version").stdout == "git-ship 0.1.0\n"
-    for a, text in ((["watch", "--bogus"], "watch does not take --bogus"), (["watch", "--timeout=5m", "--bogus=1"], "watch does not take --bogus"), (["plan", "extra"], "plan does not take extra"), (["skill", "extra"], "skill takes no arguments"), (["watch", "--timeout", "--json"], "--timeout needs a value"), (["watch", "--json=1"], "does not take --json"), (["ship"], "unknown command ship")):
+    for a, text in ((["watch", "--bogus"], "watch does not take --bogus"), (["watch", "--timeout=5m", "--bogus=1"], "watch does not take --bogus"), (["plan", "extra"], "plan does not take extra"), (["skill", "extra"], "skill takes no arguments"), (["watch", "--timeout", "--json"], "--timeout needs a value"), (["watch", "--json=1"], "--json takes no value"), (["watch", "--timeout", "-5s"], "--timeout: want a time"), (["watch", "--settle=abc"], "--settle: want a time"), (["ship"], "unknown command ship")):
         r = out(*a)
         assert r.returncode == 2 and text in r.stderr and "git ship help" in r.stderr, (a, r.stderr)
 
@@ -924,7 +957,12 @@ def plan_says_what_comes_next():
         assert r.plan(ghp(r, push=False)).json["next"] == []
         r.git("branch", "-m", "$(touch${IFS}ran)")
         evil = {FROM.replace("topic", "$(touch${IFS}ran)"): []}
+        assert r.plan(merge(need, evil)).expect(0, "request").json["next"][0] == "git push -u origin '$(touch${IFS}ran)'"
+        r.git("branch", "-m", "it's$(touch${IFS}ran)")
+        evil = {FROM.replace("topic", "it's$(touch${IFS}ran)"): []}
         assert r.plan(merge(need, evil)).expect(0, "request").json["next"] == []
+        r.git("switch", "-q", "--detach")
+        assert r.plan(need).json["next"] == ["git switch -c your-branch", "git push -u origin your-branch", "gh pr create --base main", "git ship watch"]
     with Repo("https://gitlab.com/group/sub/tool.git") as r:
         assert r.plan(glp(r, can_push=True, protected=[guard("main", 40, owners=True)])).expect(0, "request").json["next"][1] == "glab mr create --target-branch main"
 
@@ -1523,7 +1561,7 @@ def plan_gitlab_pipelines():
         got = r.plan(glp(r, only_allow_merge_if_pipeline_succeeds=None)).expect(0, "request", direct=["requirements_unknown"])
 
 
-FAKES_ONLY = {"gl_malformed_input", "gh_flooded_pipes", "plan_interrupted", "plan_race_with_a_peer", "leftovers_after_a_merge", "plan_ambiguous_remote", "plan_reads_remote_urls", "plan_preferences_only_tighten", "plan_keeps_work_after_landing", "plan_usage_and_errors", "gh_errors", "gh_missing_program", "gh_interrupt_keeps_cursor", "cursors_are_scoped", "enterprise_host_and_tokens", "a_link_never_reaches_a_new_host", "custom_command", "gl_hostile_shas", "gl_self_hosted_tokens", "status_reads_once", "text_output", "bad_usage", "skill_and_help", "every_code_is_explained", "watch_finds_the_change_for_this_branch", "plan_says_what_comes_next", "resume_waits_for_news", "gh_long_watch_reads_rules_once"}
+FAKES_ONLY = {"gl_malformed_input", "gh_flooded_pipes", "plan_interrupted", "plan_race_with_a_peer", "leftovers_after_a_merge", "plan_ambiguous_remote", "plan_reads_remote_urls", "plan_preferences_only_tighten", "plan_keeps_work_after_landing", "plan_usage_and_errors", "gh_errors", "gh_missing_program", "gh_interrupt_keeps_cursor", "cursors_are_scoped", "enterprise_host_and_tokens", "a_link_never_reaches_a_new_host", "custom_command", "gl_hostile_shas", "gl_self_hosted_tokens", "status_reads_once", "text_output", "bad_usage", "skill_and_help", "every_code_is_explained", "watch_finds_the_change_for_this_branch", "plan_says_what_comes_next", "resume_waits_for_news", "timeout_says_why", "gh_long_watch_reads_rules_once"}
 
 if not os.access(BIN, os.X_OK):
     sys.exit(f"no executable at {BIN}")

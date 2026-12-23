@@ -23,7 +23,7 @@ Options
   --remote <name>    the remote to use (what git push would use)
 
 Options for watch and status
-  --since <cursor>   continue from an earlier report, and stay quiet until there is news
+  --since <cursor>   continue from an earlier report; watch then stays quiet until there is news
   --head <sha>       the commit you just pushed; wait for the forge to show it
   --own              wake for comments from your own account too
   --timeout <time>   stop waiting after this long (watch 30m, status 2m)
@@ -66,6 +66,10 @@ pub fn parse_time(text: str) -> u64 fails { Usage } {
     n * unit
 }
 
+priv fn time_for(a: Arg) -> u64 fails { Usage } {
+    parse_time(a.value) catch { u => fail Usage { why: "${a.name}: ${u.why}" } }
+}
+
 /// One word from the command line. Its name is empty when it is not an option.
 pub struct Arg { name: str, value: str }
 
@@ -81,13 +85,14 @@ pub fn split_args(argv: Vec<str>, switches: Vec<str>, options: Vec<str>) -> Vec<
         }
         let cut = index(word, "=") ?? word.len()
         let name: str = word[0..cut].clone()
-        if switches.contains(name) && cut == word.len() {
+        if switches.contains(name) {
+            if cut < word.len() { fail Usage { why: "$name takes no value" } }
             out.push(Arg { name, value: "" })
             continue
         }
         if !options.contains(name) { fail Usage { why: "${argv[0]} does not take $name" } }
         let value = ""
-        if cut < word.len() { value = word[cut + 1..word.len()].clone() } else if i < argv.len() && !argv[i].starts_with("-") {
+        if cut < word.len() { value = word[cut + 1..word.len()].clone() } else if i < argv.len() && !argv[i].starts_with("--") {
             value = argv[i].clone()
             i += 1
         }
@@ -128,11 +133,11 @@ pub fn parse_watch(argv: Vec<str>) -> WatchOptions fails { Usage } {
                 if !is_sha(value) { fail Usage { why: "--head needs the full SHA" } }
                 o.head = .Some(value)
             }
-            "--timeout" => { o.timeout = parse_time(value)? }
-            "--interval" => { o.interval = parse_time(value)? }
-            "--settle" => { o.patience.settle = parse_time(value)? }
-            "--appear" => { o.patience.appear = parse_time(value)? }
-            _ => { o.patience.bots = parse_time(value)? }
+            "--timeout" => { o.timeout = time_for(a)? }
+            "--interval" => { o.interval = time_for(a)? }
+            "--settle" => { o.patience.settle = time_for(a)? }
+            "--appear" => { o.patience.appear = time_for(a)? }
+            _ => { o.patience.bots = time_for(a)? }
         }
     }
     if o.interval == 0 || o.timeout == 0 { fail Usage { why: "--interval and --timeout must be more than zero" } }

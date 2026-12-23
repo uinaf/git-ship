@@ -58,27 +58,29 @@ pub fn Spot.commit_url(s: Spot, sha: str) -> str {
 
 priv fn next_steps(s: Spot, route: Route, l: Landing, change: Option<Change>) -> Vec<str> {
     let head = s.c.head.clone()
-    let branch: str = s.c.branch.clone() ?? ""
-    if !is_shell_safe(s.d.remote) || !is_shell_safe(l.branch) { return [] }
-    match route {
-        .Direct | .VerifiedFastForward => ["git push ${s.d.remote} $head:refs/heads/${l.branch}", "git ship watch ${s.commit_url(head)}"]
-        .Queue | .Request => {
-            if !is_shell_safe(branch) || !l.can_push { return [] }
-            let out: Vec<str> = []
-            let push = "git push -u ${s.d.remote} $branch"
-            if change is .Some(open) {
-                if open.head != head { out.push(push) }
-                out.push("git ship watch ${open.url}${if open.head != head { " --head $head" } else { "" }}")
-                return out
-            }
-            if branch == l.branch { return ["git switch -c your-branch"] }
-            out.push(push)
-            out.push("${s.client} ${if s.kind is .GitHub { "pr create --base" } else { "mr create --target-branch" }} ${l.branch}")
-            out.push("git ship watch")
-            out
-        }
-        _ => []
+    let .Some(remote) = shell_word(s.d.remote) else { return [] }
+    let .Some(base) = shell_word(l.branch) else { return [] }
+    if route is .Blocked | .NothingToLand { return [] }
+    if route is .Direct | .VerifiedFastForward {
+        let .Some(to) = shell_word("$head:refs/heads/${l.branch}") else { return [] }
+        return ["git push $remote $to", "git ship watch ${s.commit_url(head)}"]
     }
+    let out: Vec<str> = []
+    let here: str = s.c.branch.clone() ?? l.branch.clone()
+    let branch = "your-branch"
+    if here == l.branch { out.push("git switch -c your-branch") } else {
+        let .Some(word) = shell_word(here) else { return [] }
+        branch = word
+    }
+    if change is .Some(open) {
+        if open.head == head { return ["git ship watch ${open.url}"] }
+        return if l.can_push { ["git push -u $remote $branch", "git ship watch ${open.url} --head $head"] } else { [] }
+    }
+    if !l.can_push { return [] }
+    out.push("git push -u $remote $branch")
+    out.push("${s.client} ${if s.kind is .GitHub { "pr create --base" } else { "mr create --target-branch" }} $base")
+    out.push("git ship watch")
+    out
 }
 
 pub fn survey(s: Spot, base: Option<str>, now: i64) -> Plan needs { Forge, Git } fails { Stopped } {
@@ -105,11 +107,6 @@ pub fn survey(s: Spot, base: Option<str>, now: i64) -> Plan needs { Forge, Git }
     if same_files_before(c, d.remote)? is .Some(sha) {
         if seen(sha)? is .Some(checks) { f.earlier = .Some(Earlier { sha, checks }) }
     }
-    if f.evidence is .None { out.notes.push(reason(.NotOnForge, "the forge does not have this revision yet", .None)) }
-    if f.landing.parent is .Some(parent) { out.notes.push(reason(.Fork, "${d.project} is a fork of $parent", .None)) }
-    if !f.landing.can_push { out.notes.push(reason(.NoPushAccess, "push to a fork to open the request", .None)) }
-    if f.landing.required is .None { out.notes.push(reason(.RequirementsUnknown, "the forge did not show which checks are required", .None)) }
-
     let change: Option<Change> = .None
     if c.branch is .Some(branch) {
         if branch != f.landing.branch {
@@ -118,6 +115,14 @@ pub fn survey(s: Spot, base: Option<str>, now: i64) -> Plan needs { Forge, Git }
     }
     if change is .Some(found) { if found.open { out.change = web_link(.Some(found.url.clone())) } }
     if out.change is .None { change = .None }
+    if f.evidence is .None { out.notes.push(reason(.NotOnForge, "the forge does not have this revision yet", .None)) }
+    if f.landing.parent is .Some(parent) { out.notes.push(reason(.Fork, "${d.project} is a fork of $parent", .None)) }
+    if change is .Some(open) {
+        if open.project != d.project { out.notes.push(reason(.Fork, "the open request goes to ${open.project}, but this plan is about ${d.project}", .None)) }
+    }
+    if !f.landing.can_push { out.notes.push(reason(.NoPushAccess, if change.is_some() || f.landing.parent.is_some() { "" } else { "push to a fork to open the request" }, .None)) }
+    if f.landing.required is .None { out.notes.push(reason(.RequirementsUnknown, "the forge did not show which checks are required", .None)) }
+
     out.checks = steps(f)
     out.routes = routes(f, out.checks)
     out.route = pick(out.routes)

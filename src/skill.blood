@@ -32,7 +32,7 @@ opens anything.
 
 - A route says what the forge allows. The user and the repository's guide decide
   whether to take it.
-- `next` lists commands for the route. `change` is the open request, if there is one.
+- `next` lists commands for the route. It is empty when the account can't push. `change` is the open request, if there is one.
 - For a direct route, push `head.sha` itself, without force. If the base moved,
   the forge rejects it. Plan again.
 - `checks` says `reuse`, `wait`, `run` or `fix` for each check. Only a recent pass
@@ -50,7 +50,9 @@ This finds the open request for the current branch. You can also pass the URL of
 a pull request, merge request or commit. The command returns when something needs
 you, or after 30 minutes. Run it in the background if you can. After a push, add
 `--head "$$(git rev-parse HEAD)"`. The forge can show the old head for a few
-seconds. Progress goes to stderr. Stdout holds one JSON object.
+seconds. Failed checks,
+conflicts and new comments return at once. Other blockers, such as a missing
+review, return when the checks finish. Progress goes to stderr. Stdout holds one JSON object.
 
 | `outcome` | Exit | Do this |
 |---|---|---|
@@ -129,6 +131,7 @@ These pass by themselves:
 | `merge_state_computing`, `settling` | The forge or git-ship isn't sure yet. |
 | `in_merge_queue`, `auto_merge` | The forge will merge it. |
 | `bot_reviewing` | A bot still works on its review. |
+| `forge_unavailable` | The forge did not answer. The detail says why. |
 
 These limit what the answer proves. Pass them on:
 

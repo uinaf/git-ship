@@ -63,6 +63,8 @@ struct Watch {
     earlier: u64 = 0
     /// Feedback that arrived just before the merge.
     news: Vec<Reason> = []
+    /// Why the newest read failed.
+    trouble: Option<Reason> = .None
 }
 
 @derive(Copy)
@@ -135,9 +137,11 @@ priv fn after_failure(mut s: Watch, e: ReadError, now: u64, pause: u64) -> Next 
             s.failures += 1
             if s.failures == ATTEMPTS && std.sys.Clock.now() < s.deadline { fail Stopped { why: "the forge client did not answer $ATTEMPTS times in a row" } }
             note("the forge client did not answer in time", mut s.shown)
+            if std.sys.Clock.now() < s.deadline || s.last.reasons.is_empty() { s.trouble = .Some(reason(.ForgeUnavailable, "no answer in time", .None)) }
         }
         .RateLimited(why) => {
             note("rate limited: $why", mut s.shown)
+            s.trouble = .Some(reason(.ForgeUnavailable, "rate limited", .None))
             return .Pause(std.num.max(s.q.interval, RATE_WAIT_NS))
         }
         .Unseen(why) => {
@@ -152,6 +156,7 @@ priv fn after_failure(mut s: Watch, e: ReadError, now: u64, pause: u64) -> Next 
             s.failures += 1
             note("read ${s.failures} of $ATTEMPTS failed: $why", mut s.shown)
             if s.failures == ATTEMPTS { fail Stopped { why: why.clone() } }
+            s.trouble = .Some(reason(.ForgeUnavailable, why, .None))
         }
     }
     .Pause(pause)
@@ -255,6 +260,7 @@ priv fn settle(mut s: Watch, snap: Snapshot, seen: str, quiet: str, blockers: Ve
 
 priv fn after_read(mut s: Watch, snap: Snapshot, now: u64, pause: u64) -> Next needs { std.sys.Stdio } fails { Stopped } {
     s.failures = 0
+    s.trouble = .None
     if lags(s.expected, snap) && (s.q.once || now - s.started < s.q.patience.appear) {
         start_memory(mut s, snap)?
         note("waiting for the forge to show the pushed head", mut s.shown)
@@ -368,6 +374,7 @@ priv fn follow(mut s: Watch, w: std.sys.SignalWatcher)
                 }
                 if wake >= s.deadline {
                     s.last.outcome = .Timeout
+                    if s.trouble is .Some(why) { s.last.reasons.push(why.clone()) }
                     return
                 }
             }

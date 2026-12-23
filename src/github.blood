@@ -436,8 +436,12 @@ priv fn pull_blockers(p: GhPull, head: str) -> Vec<Reason> {
 priv fn unapproved(t: Target, head: str) -> Option<Vec<Reason>> needs { Client } fails { ReadError } {
     let found: Vec<Latest> = []
     for page in 1..=PAGE_LIMIT {
-        let runs = match (try client_get<GhRuns>("repos/${t.project}/actions/runs?head_sha=$head&per_page=$PAGE_SIZE&page=$page")) {
-            .Ok(got) => got.workflow_runs.clone()
+        let more = false
+        let runs = match (try client_page<GhRuns>("repos/${t.project}/actions/runs?head_sha=$head&per_page=$PAGE_SIZE&page=$page")) {
+            .Ok((got, next)) => {
+                more = next
+                got.workflow_runs.clone()
+            }
             .Err(.Denied(_)) => return .None
             .Err(e) => fail e
         }
@@ -447,7 +451,7 @@ priv fn unapproved(t: Target, head: str) -> Option<Vec<Reason>> needs { Client }
             let check = Check { name: r.name.clone() ?? "workflow ${r.workflow_id}", sha: head.clone(), state: if held { .Manual } else { .Passed }, url: .Some(r.html_url.clone()) }
             keep_newest(mut found, Latest { key: "${r.workflow_id}\n${r.event}", run: r.id, check })
         }
-        if runs.len() < PAGE_SIZE { break }
+        if !more { break }
     }
     .Some([reason(.WorkflowApproval, f.check.name, f.check.url) for f in found if f.check.state is .Manual])
 }
@@ -654,13 +658,13 @@ pub fn github_commit(t: Target, sha: str, branch: Option<str>) -> Snapshot needs
     let landed = branch.is_some()
     let found: Vec<Latest> = []
     for page in 1..=PAGE_LIMIT {
-        let runs = client_get<GhRuns>("repos/${t.project}/actions/runs?head_sha=$sha&per_page=$PAGE_SIZE&page=$page")?
+        let (runs, more) = client_page<GhRuns>("repos/${t.project}/actions/runs?head_sha=$sha&per_page=$PAGE_SIZE&page=$page")?
         for r in runs.workflow_runs {
             if !(if landed { from_landing(r) } else { is_about_commit(r) }) || (r.conclusion.clone() ?? "") == "skipped" { continue }
             let check = Check { name: r.name.clone() ?? "workflow ${r.workflow_id}", sha: sha.clone(), state: github_state(r.status, r.conclusion), url: .Some(r.html_url.clone()) }
             keep_newest(mut found, Latest { key: run_key(r), run: r.id, check })
         }
-        if runs.workflow_runs.len() < PAGE_SIZE { break }
+        if !more { break }
         if page == PAGE_LIMIT { fail .Fatal("the commit has more runs than git-ship reads") }
     }
     let seen = commit_contexts(t, sha, mut found, .Some(landed))?
