@@ -8,8 +8,9 @@ on:
 permissions: {}
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name == 'push' && 'tags' || github.ref }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   version:
