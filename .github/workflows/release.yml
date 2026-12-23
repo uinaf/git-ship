@@ -209,6 +209,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          latest=$(gh release view --json tagName --jq .tagName)
+          if [ "$latest" != "v$VERSION" ]; then
+            echo "::notice::$latest is newer, so the tap stays as it is"
+            exit 0
+          fi
+          echo "latest=true" >> "$GITHUB_OUTPUT"
           gh release download "v$VERSION" --pattern checksums.txt --dir "$RUNNER_TEMP"
           packaging/formula.sh "$VERSION" "$RUNNER_TEMP/checksums.txt" > homebrew-tap/Formula/git-ship.rb
           git -C homebrew-tap add Formula/git-ship.rb
@@ -235,6 +241,7 @@ jobs:
           app-id: ${{ vars.UINAF_CI_APP_CLIENT_ID }}
           app-key: ${{ secrets.UINAF_CI_APP_PRIVATE_KEY }}
       - name: Install from the tap
+        if: steps.formula.outputs.latest
         run: |
           brew tap uinaf/tap
           brew trust --formula uinaf/tap/git-ship
