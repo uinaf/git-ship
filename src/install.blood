@@ -83,7 +83,7 @@ pub fn skill_command(argv: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } fa
     let path = skill_path(agent)?
     let state = if install { install_skill(path)? } else { inspect_skill(path)? }
     if install && state != .Current {
-        fail Stopped { why: "left $path alone: ${if state == .Edited { "someone edited it" } else { "git-ship didn't write it" }}" }
+        fail Stopped { why: "left $path alone: ${if state == .Edited { "someone edited it" } else { "it is a link, or git-ship didn't write it" }}" }
     }
     let next = "install it with: git ship skill $agent --install"
     match state {

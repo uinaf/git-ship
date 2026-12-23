@@ -914,8 +914,11 @@ def skill_installs_without_overwriting():
             assert why in go("opencode", "--install", code=2, **env) and open(path).read() == mine
         os.remove(path)
         os.symlink(home + "/elsewhere", path)
-        go("opencode", "--install", code=2, **env)
+        assert "it is a link" in go("opencode", "--install", code=2, **env)
         assert not os.path.exists(home + "/elsewhere")
+        os.rename(home + "/.agents/skills/git-ship", home + "/dotfiles")
+        os.symlink(home + "/dotfiles", home + "/.agents/skills/git-ship")
+        assert "it is a link" in go("codex", "--install", code=2)
 
 
 @case
