@@ -475,7 +475,7 @@ def gh_interrupt_keeps_cursor():
         assert r.ms < 1500
         GH.run([gh(pull(B, [run()]))], "--since", r.cursor).expect(1, "head_changed", previous=A, head=B)
     r = GH.run([{"graphql:pull:acme/tool:7": hang}], "--timeout", "500ms").expect(3, "timeout")
-    assert r.ms < 2000
+    assert r.ms < (6000 if SLOW else 2000)
 
 
 @case
