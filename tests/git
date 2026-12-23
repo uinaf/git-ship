@@ -1,5 +1,5 @@
-#!/usr/bin/env -S python3 -I
-import os, shutil, sys
+#!/usr/bin/env -S python3 -I -S
+import os, sys
 argv, words = sys.argv[1:], sys.argv[1:]
 while words[:1] == ["-c"]:
     words = words[2:]
@@ -16,5 +16,5 @@ if bad:
     sys.exit(97)
 with open(os.environ["LAB_DIR"] + "/pids", "a") as f:
     f.write(f"{os.getpid()}\n")
-real = shutil.which("git", path=os.environ["PATH"].split(":", 1)[1])
+real = next(p for p in (f"{at}/git" for at in os.environ["PATH"].split(":")[1:]) if os.access(p, os.X_OK))
 os.execv(real, [real, *argv])

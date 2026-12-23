@@ -1,5 +1,5 @@
 """Break git-ship on purpose and require the tests to notice: tests/mutants.py [part/parts]"""
-import concurrent.futures, os, shutil, subprocess, sys, tempfile
+import concurrent.futures, os, queue, shutil, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MUTANTS = [
@@ -43,7 +43,7 @@ MUTANTS = [
     ("reuse a check because the files match", "plan.blood", "if result(rule, old.checks, old.sha) is .Some(c) {", "if result(rule, old.checks, old.sha) is .Some(c) {\n            out.action = .Reuse", "plan_same_files_are_not_proof"),
     ("reuse a check the queue repeats", "plan.blood", "if f.landing.retests {", "if false {", "plan_queue_retests"),
     ("ignore the GitLab push rule", "gitlab.blood", "if !granted {", "if false {", "plan_gitlab_routes"),
-    ("ignore hidden GitLab push rules", "gitlab.blood", "if !absent {", "if false {", "plan_gitlab_routes"),
+    ("ignore hidden GitLab push rules", "gitlab.blood", "if !absent {", "if false {", "plan_gitlab_push_rules"),
     ("wake for silenced bots", "decide.blood", "if !a.quiet && is_news(m, a)", "if is_news(m, a)", "gh_bot_rules"),
     ("forget an edited bot comment", "cursor.blood", "for a in snap.activity { if !a.quiet && a.at + OVERLAP_NS", "for a in snap.activity { if a.at + OVERLAP_NS", "gh_bot_rules"),
     ("call a queued change ready", "github.blood", "if p.is_in_merge_queue ?? false {", "if false {", "gh_queue_and_auto_merge"),
@@ -57,7 +57,7 @@ MUTANTS = [
     ("reuse an old check", "plan.blood", "if age > REUSE_NS {", "if false {", "plan_verified_fast_forward"),
     ("forget why the queue let go", "github.blood", "if last.kind == \"RemovedFromMergeQueueEvent\"", "if false", "gh_removed_from_the_queue"),
     ("miss a failed child pipeline", "gitlab.blood", "state = combine(state, gitlab_state(child.status, false))", "", "gl_child_pipelines"),
-    ("push past GitLab approvals", "gitlab.blood", "if here && r.approvals_required > 0 {", "if false {", "plan_gitlab_routes"),
+    ("push past GitLab approvals", "gitlab.blood", "if here && r.approvals_required > 0 {", "if false {", "plan_gitlab_push_rules"),
     ("queue without the right to merge", "plan.blood", "if f.landing.queue && !f.landing.can_merge {", "if false {", "plan_queue_retests"),
     ("read comments as old while the head lags", "watch.blood", "        start_memory(mut s, snap)?\n        if s.memory", "        if s.memory", "gh_expected_head"),
     ("repeat what the last report said", "watch.blood", "if !told.contains(f) { return false }", "return false", "resume_waits_for_news"),
@@ -92,42 +92,53 @@ MUTANTS = [
 ]
 
 
+def build(d):
+    if os.path.exists(d + "/git-ship"):
+        os.remove(d + "/git-ship")
+    built = subprocess.run(["blood", "build", "--dev", "--opt", "0", "-o", "git-ship"], cwd=d, capture_output=True, text=True)
+    return f"does not build\n{built.stdout}{built.stderr}" if built.returncode else None
+
+
+def lab(d, *cases):
+    return subprocess.run([sys.executable, "-I", "tests/lab.py", "git-ship", "--brief", *cases], cwd=d, capture_output=True, text=True).stdout
+
+
 def survives(mutant):
     name, file, old, new, want = mutant
-    d = tempfile.mkdtemp(prefix="git-ship-mutant-")
+    d = desks.get()
+    path = f"{d}/src/{file}"
+    text = open(path).read()
     try:
-        for part in ("src", "tests", "skills"):
-            shutil.copytree(f"{ROOT}/{part}", f"{d}/{part}")
-        for part in ("package.blood", "package.lock"):
-            shutil.copy(f"{ROOT}/{part}", d)
-        path = f"{d}/src/{file}"
-        text = open(path).read()
-        if old and text.count(old) != 1:
+        if text.count(old) != 1:
             return f"found {text.count(old)} matches in {file}"
-        if old:
-            open(path, "w").write(text.replace(old, new))
-        built = subprocess.run(["blood", "build", "--dev", "--opt", "0", "-o", "git-ship"], cwd=d, capture_output=True, text=True)
-        if built.returncode:
-            return f"does not build\n{built.stdout}{built.stderr}"
-        got = subprocess.run([sys.executable, "-I", "tests/lab.py", "git-ship", *want.split()], cwd=d, capture_output=True, text=True)
-        if not old:
-            return got.stdout + got.stderr if got.returncode else None
-        return None if f"FAIL {want}" in got.stdout else "alive"
+        open(path, "w").write(text.replace(old, new))
+        return build(d) or (None if f"FAIL {want}" in lab(d, want) else "alive")
     finally:
-        shutil.rmtree(d)
+        open(path, "w").write(text)
+        desks.put(d)
 
 
 part, parts = map(int, (sys.argv[1] if len(sys.argv) > 1 else "1/1").split("/"))
 if not 1 <= part <= parts:
     sys.exit("want a part from 1 to the number of parts")
 MUTANTS = MUTANTS[part - 1::parts]
-cases = sorted({m[4] for m in MUTANTS})
-broken = survives(("nothing", "main.blood", "", "", " ".join(cases)))
-if broken:
-    sys.exit(f"the tests fail without any bug, so they can't prove anything\n{broken}")
-print(f"passed  {len(cases)} cases without a bug", flush=True)
-bad = 0
-with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
+bad, workers, desks = 0, os.cpu_count(), queue.Queue()
+with tempfile.TemporaryDirectory(prefix="git-ship-mutants-") as top, concurrent.futures.ThreadPoolExecutor(workers) as pool:
+    healthy = top + "/healthy"
+    for each in ("src", "tests", "skills"):
+        shutil.copytree(f"{ROOT}/{each}", f"{healthy}/{each}")
+    for each in ("package.blood", "package.lock"):
+        shutil.copy(f"{ROOT}/{each}", healthy)
+    broken = build(healthy)
+    if broken:
+        sys.exit(broken)
+    for n in range(workers):
+        desks.put(shutil.copytree(healthy, f"{top}/{n}", symlinks=True))
+    cases = sorted({m[4] for m in MUTANTS})
+    said = lab(healthy, *cases)
+    if f"{len(cases)} passed, 0 failed" not in said:
+        sys.exit(f"the tests fail without any bug, so they can't prove anything\n{said}")
+    print(f"passed  {len(cases)} cases without a bug", flush=True)
     for mutant, why in zip(MUTANTS, pool.map(survives, MUTANTS)):
         print("caught " if why is None else "ALIVE  ", mutant[0], why or "", flush=True)
         bad += why is not None

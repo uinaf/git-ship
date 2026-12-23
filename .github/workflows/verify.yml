@@ -29,11 +29,15 @@ jobs:
       - name: Check
         run: blood check && blood lint && blood test
       - name: Build
-        run: BLOOD_CPU=generic blood build -o dist/git-ship
+        run: blood build --dev --opt 0 -o dist/git-ship
       - name: Run against fake clients
         run: python3 -I tests/lab.py dist/git-ship
 
   clients:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1/3, 2/3, 3/3]
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     env:
@@ -52,7 +56,7 @@ jobs:
       - name: Fetch pinned packages
         run: tests/lock.sh
       - name: Build
-        run: BLOOD_CPU=generic blood build -o dist/git-ship
+        run: blood build --dev --opt 0 -o dist/git-ship
       - name: Install gh and glab
         run: |
           curl -fsSLo "$RUNNER_TEMP/gh.deb" "https://github.com/cli/cli/releases/download/v${GH_CLI_VERSION}/gh_${GH_CLI_VERSION}_linux_amd64.deb"
@@ -64,7 +68,7 @@ jobs:
       - name: Run against real clients on loopback
         run: |
           sudo sysctl -qw net.ipv4.ip_unprivileged_port_start=443
-          python3 -I tests/lab.py dist/git-ship --clients
+          python3 -I tests/lab.py dist/git-ship --clients --part=${{ matrix.part }}
 
   mutants:
     strategy:
