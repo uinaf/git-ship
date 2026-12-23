@@ -1,5 +1,6 @@
 namespace gitship
 
+const LATEST_NS: i64 = 7_258_118_400_000_000_000
 const OVERLAP_NS: i64 = 60_000_000_000
 
 pub struct Memory {
@@ -44,7 +45,7 @@ pub fn parse_cursor(text: str, t: Target) -> Memory fails { Usage } {
     if wire.forge != t.forge.name() || wire.host != t.host || wire.project != t.project || wire.target != t.key() {
         fail Usage { why: "the cursor belongs to another target" }
     }
-    if !is_sha(wire.head) || wire.viewer.is_empty() || wire.mark < 0 { fail Usage { why: "the cursor is malformed" } }
+    if !is_sha(wire.head) || wire.viewer.is_empty() || wire.mark < 0 || wire.mark > LATEST_NS { fail Usage { why: "the cursor is malformed" } }
     Memory { viewer: wire.viewer, head: wire.head, mark: wire.mark, seen: wire.seen }
 }
 

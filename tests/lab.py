@@ -4,7 +4,7 @@ By default gh and glab are fakes that accept only the exact reads in each case.
 With --clients the real gh and glab talk to a TLS server on loopback port 443 instead.
 This needs Linux and permission to bind that port.
 """
-import http.server, json, os, re, shutil, signal, ssl, subprocess, sys, tempfile, threading, time, urllib.parse
+import base64, http.server, json, os, re, shutil, signal, ssl, subprocess, sys, tempfile, threading, time, urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.abspath(sys.argv[1])
@@ -456,6 +456,10 @@ def cursors_are_scoped():
         assert not GH.run([{}], "--since", r.cursor, url=url).expect(2).calls
     for bad in ("", "v1.", "v2." + r.cursor[3:], r.cursor[:-4], "junk", "v1." + "A" * 50000):
         assert not GH.run([{}], "--since", bad).expect(2).calls
+    wire = json.loads(base64.urlsafe_b64decode(r.cursor[3:] + "=="))
+    for mark in (-1, 2**63 - 1, 2**63):
+        forged = base64.urlsafe_b64encode(json.dumps(merge(wire, {"mark": mark})).encode()).decode().rstrip("=")
+        GH.run([gh(pull(A, [run()]))], "--since", "v1." + forged).expect(2)
     other = gh(pull(A, [run()]))
     other["graphql:pull:acme/tool:7"]["data"]["viewer"]["login"] = "someone"
     GH.run([other], "--since", r.cursor).expect(2)
