@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -I
-import json, os, signal, subprocess, sys, time, urllib.parse
+import json, os, signal, subprocess, sys, threading, time, urllib.parse
 d, tool, argv = os.environ["LAB_DIR"], os.path.basename(sys.argv[0]), sys.argv[1:]
 lab = json.load(open(d + "/lab.json"))
 
@@ -58,6 +58,14 @@ if isinstance(r, dict) and "_exit" in r:
         note("pids", str(subprocess.Popen(["/bin/sleep", "300"], stdin=subprocess.DEVNULL).pid))
         note("hanging", "1")
         time.sleep(300)
+    if r.get("_flood"):
+        def pour(fd):
+            for _ in range(64):
+                os.write(fd, b"x" * 65536)
+        threads = [threading.Thread(target=pour, args=(fd,)) for fd in (1, 2)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        os.write(2, b"\n")
     sys.stderr.write(r.get("_err", ""))
     sys.stdout.write(r.get("_out", ""))
     sys.exit(r["_exit"])

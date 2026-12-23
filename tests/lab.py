@@ -445,6 +445,14 @@ def gh_errors():
 
 
 @case
+def gh_flooded_pipes():
+    r = GH.run([{"graphql:pull:acme/tool:7": {"_exit": 1, "_flood": True}}], "--timeout", "20s").expect(2)
+    assert len(r.calls) == 3 and r.ms < 10000 and len(r.err) < 2000
+    r = GH.run([{"graphql:pull:acme/tool:7": {"_exit": 0, "_flood": True, "_err": "noise"}}], "--timeout", "20s").expect(2)
+    assert "unexpected forge response" in r.err
+
+
+@case
 def gh_missing_program():
     r = GH.run([{}], path=False).expect(2)
     assert "cannot run gh" in r.err and r.ms < 2000
@@ -874,6 +882,39 @@ def plan_moved_base():
 
 
 @case
+def plan_race_with_a_peer():
+    with Repo() as r, tempfile.TemporaryDirectory(prefix="git-ship-origin-") as d:
+        r.git("init", "-q", "--bare", "-b", "main", d + "/origin")
+        r.git("push", "-q", d + "/origin", "main")
+        r.plan(ghp(r)).expect(0, "direct")
+        r.git("clone", "-q", d + "/origin", d + "/peer")
+        r.git("-C", d + "/peer", "commit", "-q", "--allow-empty", "-m", "peer")
+        r.git("-C", d + "/peer", "push", "-q", "origin", "main")
+        moved = r.git("-C", d + "/peer", "rev-parse", "HEAD")
+        try:
+            r.git("push", d + "/origin", r.head + ":refs/heads/main")
+        except subprocess.CalledProcessError as e:
+            assert "rejected" in e.stderr, e.stderr
+        else:
+            raise AssertionError("a stale push went through")
+        assert r.git("-C", d + "/origin", "rev-parse", "main") == moved
+        r.plan(ghp(r, tip=moved)).expect(0, "request", direct=["base_moved"])
+        r.git("fetch", "-q", d + "/origin", "main")
+        r.plan(ghp(r, tip=moved)).expect(0, "request", direct=["base_moved"])
+        r.git("rebase", "-q", moved)
+        r.head = r.git("rev-parse", "HEAD")
+        r.plan(ghp(r, tip=moved)).expect(0, "direct")
+
+
+@case
+def plan_interrupted():
+    with Repo() as r:
+        step = merge(ghp(r), {"repos/acme/tool": {"_exit": 0, "_hang": True}})
+        got = r.plan(step, sig=signal.SIGINT).r
+        assert got.code == 130 and not got.out and not got.orphans and got.ms < 1500, (got.code, got.err, got.orphans)
+
+
+@case
 def plan_nothing_to_land():
     with Repo() as r:
         r.plan(ghp(r, tip=r.head)).expect(1, "blocked", request=["nothing_to_land"])
@@ -1089,7 +1130,7 @@ def plan_gitlab_pipelines():
         got = r.plan(glp(r, only_allow_merge_if_pipeline_succeeds=None)).expect(0, "request", direct=["requirements_unknown"])
 
 
-FAKES_ONLY = {"leftovers_after_a_merge", "plan_ambiguous_remote", "plan_reads_remote_urls", "plan_preferences_only_tighten", "plan_keeps_work_after_landing", "plan_usage_and_errors", "gh_errors", "gh_missing_program", "gh_interrupt_keeps_cursor", "cursors_are_scoped", "enterprise_host_and_tokens", "gl_self_hosted_tokens", "status_reads_once", "text_output", "bad_usage", "skill_and_help"}
+FAKES_ONLY = {"gh_flooded_pipes", "plan_interrupted", "plan_race_with_a_peer", "leftovers_after_a_merge", "plan_ambiguous_remote", "plan_reads_remote_urls", "plan_preferences_only_tighten", "plan_keeps_work_after_landing", "plan_usage_and_errors", "gh_errors", "gh_missing_program", "gh_interrupt_keeps_cursor", "cursors_are_scoped", "enterprise_host_and_tokens", "gl_self_hosted_tokens", "status_reads_once", "text_output", "bad_usage", "skill_and_help"}
 
 if not os.access(BIN, os.X_OK):
     sys.exit(f"no executable at {BIN}")
