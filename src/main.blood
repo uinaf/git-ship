@@ -339,7 +339,7 @@ priv fn go(argv: Vec<str>) -> u8 needs { std.sys.Host } fails { Usage, Stopped, 
 
 pub fn main() -> u8 needs { std.sys.Host } {
     try { go(std.os.args())? } catch {
-        Usage { why } => { std.sys.Stdio.eprintln("git-ship: $why (see git ship help)"); 2 }
+        Usage { why } => { std.sys.Stdio.eprintln("git-ship: ${plain(why, 400)} (see git ship help)"); 2 }
         Stopped { why, code } => { std.sys.Stdio.eprintln("git-ship: ${plain(why, 400)}"); code }
         std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("git-ship: io error $path"); 2 }
     }

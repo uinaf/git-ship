@@ -46,6 +46,8 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     env:
+      GH_CLI_VERSION: 2.108.0
+      GH_CLI_SHA256: "76a64c047e63e296c7dc193ec56918dd852b6da8f1dbeeab5e60eb1faed01b7f"
       GLAB_VERSION: 1.141.0
       GLAB_SHA256: "c9891fa7d9a5c8a68dfc5e2434f0dac48351ac2b7bfd4b00a4d7a5538bae5ed9"
     steps:
@@ -60,11 +62,14 @@ jobs:
         run: tests/lock.sh
       - name: Build
         run: BLOOD_CPU=generic blood build -o dist/git-ship
-      - name: Install glab
+      - name: Install gh and glab
         run: |
+          curl -fsSLo "$RUNNER_TEMP/gh.deb" "https://github.com/cli/cli/releases/download/v${GH_CLI_VERSION}/gh_${GH_CLI_VERSION}_linux_amd64.deb"
+          echo "${GH_CLI_SHA256}  $RUNNER_TEMP/gh.deb" | sha256sum -c -
           curl -fsSLo "$RUNNER_TEMP/glab.deb" "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_amd64.deb"
           echo "${GLAB_SHA256}  $RUNNER_TEMP/glab.deb" | sha256sum -c -
-          sudo dpkg -i "$RUNNER_TEMP/glab.deb"
+          sudo dpkg -i "$RUNNER_TEMP/gh.deb" "$RUNNER_TEMP/glab.deb"
+          gh --version && glab --version
       - name: Run against real clients on loopback
         run: |
           sudo sysctl -qw net.ipv4.ip_unprivileged_port_start=443

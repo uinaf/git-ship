@@ -42,6 +42,8 @@ pub struct Landing {
     pub linear: bool = false
     pub required: Option<Vec<Rule>> = .None
     pub barriers: Vec<Reason> = []
+    /// The forge counts a pass only for some days, so an undated one proves nothing.
+    pub dated: bool = false
 }
 
 const REUSE_NS: i64 = 604_800_000_000_000
@@ -90,7 +92,7 @@ priv fn step(rule: Rule, f: Facts) -> Step {
             .Pending => { out.action = .Wait; out.why = "is running on this revision" }
             .Passed => {
                 let age = if c.at is .Some(at) { f.now - at } else { 0 }
-                if age > REUSE_NS { out.why = "passed more than seven days ago, so the forge may not count it" } else if f.landing.retests { out.why = "passed on this revision, but the forge tests the merged result" } else {
+                if f.landing.dated && c.at is .None { out.why = "passed on this revision, but the forge did not say when" } else if age > REUSE_NS { out.why = "passed more than seven days ago, so the forge may not count it" } else if f.landing.retests { out.why = "passed on this revision, but the forge tests the merged result" } else {
                     out.action = .Reuse
                     out.why = "passed on this revision"
                 }
@@ -129,11 +131,13 @@ pub fn steps(f: Facts) -> Vec<Step> {
 
 pub fn followups(f: Facts) -> Vec<Followup> {
     let out: Vec<Followup> = []
+    let told: Vec<str> = []
     let named: Vec<str> = []
     for c in f.after {
-        if named.contains(c.name) { continue }
-        named.push(c.name.clone())
         let word = match c.state { .Passed => "passed", .Failed => "failed", .Pending => "is running", .Manual => "waits for a manual action" }
+        if told.contains("$word ${c.name}") { continue }
+        told.push("$word ${c.name}")
+        named.push(c.name.clone())
         out.push(Followup { check: plain(c.name, 300), why: "$word on the current base", url: web_link(c.url) })
     }
     for name in f.prefs.keep {

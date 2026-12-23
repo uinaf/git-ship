@@ -20,6 +20,7 @@ struct GlPipeline {
 
 @derive(std.Json)
 struct GlMerge {
+    iid: u64
     state: str
     draft: Option<bool>
     web_url: str
@@ -34,6 +35,7 @@ struct GlMerge {
     target_project_id: Option<u64>
     merge_when_pipeline_succeeds: Option<bool>
     has_conflicts: Option<bool>
+    reviewers: Vec<GlUser> = []
 }
 
 @derive(std.Json)
@@ -52,7 +54,7 @@ struct GlBridge { name: str, status: str, allow_failure: bool, web_url: Option<s
 struct GlReviewer { user: GlUser, state: str }
 
 @derive(std.Json)
-struct GlPosition { new_path: Option<str>, new_line: Option<u64> }
+struct GlPosition { new_path: Option<str>, new_line: Option<u64>, old_path: Option<str>, old_line: Option<u64> }
 
 @derive(std.Json)
 struct GlNote {
@@ -191,7 +193,7 @@ priv fn is_review_note(body: str) -> bool {
 const CHILD_LIMIT: u64 = 50
 
 /// Jobs that start other pipelines. A child pipeline can fail while its parent passes.
-priv fn children(project: str, own: Option<u64>, pipeline: u64, sha: str) -> Vec<Check> needs { Client } fails { ReadError } {
+priv fn children(project: str, own: Option<u64>, pipeline: u64, sha: str, mut notes: Vec<Reason>) -> Vec<Check> needs { Client } fails { ReadError } {
     let out: Vec<Check> = []
     let queue: Vec<u64> = [pipeline]
     let at: u64 = 0
@@ -206,9 +208,11 @@ priv fn children(project: str, own: Option<u64>, pipeline: u64, sha: str) -> Vec
             if b.status == "skipped" { continue }
             let state = gitlab_state(b.status, b.allow_failure)
             if b.downstream_pipeline is .Some(child) {
-                if child.project_id == own && child.status != "skipped" {
-                    state = combine(state, gitlab_state(child.status, false))
-                    queue.push(child.id)
+                if child.project_id == own {
+                    if child.status == "skipped" { notes.push(reason(.PipelineSkipped, "pipeline ${child.id}", b.web_url)) } else {
+                        state = combine(state, gitlab_state(child.status, false))
+                        queue.push(child.id)
+                    }
                 }
             }
             out.push(Check { name: b.name.clone(), sha: sha.clone(), state, optional: b.allow_failure, url: b.web_url.clone() })
@@ -230,7 +234,9 @@ priv fn add_pipeline(mr: GlMerge, project: str, base: str, status: str, mut snap
         let ours = p.sha == head
         let source = "$project"
         if p.project_id is .Some(id) { source = "projects/$id" }
-        if !ours {
+        let merged = "refs/merge-requests/${mr.iid}/"
+        let place: str = p.branch.clone() ?? ""
+        if !ours && (place == "${merged}merge" || place == "${merged}train") {
             let made = client_get<GlCommit>("$source/repository/commits/${known_sha(p.sha)?}")?
             ours = made.parent_ids.contains(head)
         }
@@ -244,7 +250,7 @@ priv fn add_pipeline(mr: GlMerge, project: str, base: str, status: str, mut snap
                 let state = gitlab_state(j.status, j.allow_failure)
                 snap.checks.push(Check { name: j.name.clone(), sha: head.clone(), state, optional: j.allow_failure, url: j.web_url.clone() })
             }
-            for c in children(source, p.project_id, p.id, head)? { snap.checks.push(c.clone()) }
+            for c in children(source, p.project_id, p.id, head, mut snap.notes)? { snap.checks.push(c.clone()) }
         } else {
             let old = reason(.PipelineOutdated, "pipeline ${p.id} ran for another revision", p.web_url)
             if status == "mergeable" { snap.notes.push(old) } else { snap.waits.push(old) }
@@ -293,12 +299,13 @@ priv fn add_merge_state(status: str, mr: GlMerge, at: GlProgress, mut snap: Snap
     }
 }
 
-priv fn add_reviewers(base: str, mut snap: Snapshot) needs { Client } fails { ReadError } {
+priv fn add_reviewers(base: str, asked: bool, mut snap: Snapshot) needs { Client } fails { ReadError } {
     let link: Option<str> = .Some(snap.url.clone())
     let reviewers = match (try client_list<GlReviewer>("$base/reviewers")) {
         .Ok(all) => all.clone()
         .Err(.Denied(_)) => {
-            snap.notes.push(reason(.ReviewsHidden, "the forge did not show who still has to review", link))
+            let hidden = reason(.ReviewsHidden, "the forge did not show who still has to review", link)
+            if asked { snap.blockers.push(hidden) } else { snap.notes.push(hidden) }
             []
         }
         .Err(e) => fail e
@@ -325,8 +332,8 @@ priv fn add_talk(all: Vec<GlDiscussion>, people: GlPeople, mut snap: Snapshot) -
             let url: Option<str> = .Some("${snap.url}#note_${n.id}")
             if (n.resolvable ?? false) && !(n.resolved ?? false) {
                 if open is .None {
-                    let at = n.position.clone() ?? GlPosition { new_path: .None, new_line: .None }
-                    open = .Some(OpenThread { author: n.author.username.clone(), path: at.new_path.clone(), line: at.new_line, trusted: true, url: url.clone() })
+                    let at = n.position.clone() ?? GlPosition { new_path: .None, new_line: .None, old_path: .None, old_line: .None }
+                    open = .Some(OpenThread { author: n.author.username.clone(), path: if at.new_line is .None && at.old_line.is_some() { at.old_path.clone() } else { at.new_path.clone() }, line: if at.new_line is .None { at.old_line } else { at.new_line }, trusted: true, url: url.clone() })
                 }
             }
             if !n.system && !people.insiders.contains(n.author.username) && n.author.username != snap.viewer { outsiders = true }
@@ -376,7 +383,7 @@ pub fn gitlab_merge(t: Target, number: u64, mut people: GlPeople, rules: Vec<Bot
 
     let status: str = mr.detailed_merge_status.clone() ?? "unknown"
     let at = add_pipeline(mr, project, base, status, mut snap)?
-    add_reviewers(base, mut snap)?
+    add_reviewers(base, !mr.reviewers.is_empty(), mut snap)?
     add_merge_state(status, mr, at, mut snap)
     if people.hidden { snap.blockers.push(reason(.MembersHidden, "the forge did not show whose feedback to trust", link)) }
 
@@ -441,7 +448,7 @@ pub fn gitlab_commit(t: Target, sha: str, branch: Option<str>, viewer: str) -> S
     for f in found {
         if skipped.contains(f.run) { continue }
         snap.checks.push(f.check.clone())
-        for c in children(project, own, f.run, sha)? { if !c.optional { snap.checks.push(c.clone()) } }
+        for c in children(project, own, f.run, sha, mut snap.notes)? { if !c.optional { snap.checks.push(c.clone()) } }
     }
     snap
 }
@@ -598,7 +605,8 @@ pub fn gitlab_evidence(t: Target, sha: str) -> Option<Vec<Check>> needs { Client
     for f in found {
         if skipped.contains(f.run) { continue }
         let check = f.check.clone()
-        for c in children(project, own, f.run, sha)? { if !c.optional { check.state = combine(check.state, c.state) } }
+        let unused: Vec<Reason> = []
+        for c in children(project, own, f.run, sha, mut unused)? { if !c.optional { check.state = combine(check.state, c.state) } }
         out.push(check)
     }
     .Some(out)

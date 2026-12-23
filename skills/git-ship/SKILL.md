@@ -56,7 +56,7 @@ review, return when the checks finish. Progress goes to stderr. Stdout holds one
 |---|---|---|
 | `ready` | 0 | Checks settled and nothing blocks. This is not permission to merge. |
 | `attention` | 1 | Read `reasons`. Fix what you can, then resume. |
-| `head_changed` | 1 | Someone pushed. Read the new head, then resume. |
+| `head_changed` | 1 | Someone pushed, or merged a commit other than yours. Read the new head, then resume. |
 | `closed` | 1 | Closed without merging. Read any `feedback` in `reasons`, then stop. |
 | `runs_passed` | 0 | Runs on the landed commit passed. Check the deployment yourself. |
 | `no_runs_observed` | 0 | No runs started. This proves nothing about the commit. |
