@@ -1,0 +1,113 @@
+.TH GIT-SHIP 1 "" "git-ship" "Git Manual"
+.SH NAME
+git-ship \- plan how a change can land, and watch it until it does
+.SH SYNOPSIS
+.nf
+\fBgit ship plan\fR [\fIoptions\fR]
+\fBgit ship watch\fR [\fIurl\fR] [\fIoptions\fR]
+\fBgit ship status\fR [\fIurl\fR] [\fIoptions\fR]
+\fBgit ship skill\fR | \fBhelp\fR | \fBversion\fR
+.fi
+.SH DESCRIPTION
+git-ship explains how a commit can land on GitHub or GitLab.
+Then it follows the pull request, merge request or commit until it needs you.
+It only reads.
+.PP
+Without a URL, \fBwatch\fR and \fBstatus\fR find the request for the
+current branch.
+.SH COMMANDS
+.TP
+\fBgit ship plan\fR
+Explain how HEAD can land, and which checks it needs.
+.TP
+\fBgit ship watch\fR [\fIurl\fR]
+Wait until something needs you.
+.TP
+\fBgit ship status\fR [\fIurl\fR]
+Read it once.
+.TP
+\fBgit ship skill\fR
+Print the agent skill.
+.TP
+\fBgit ship help\fR
+Print a short help text.
+.TP
+\fBgit ship version\fR
+Print the version.
+.SH OPTIONS
+.TP
+\fB\-\-json\fR
+Print one JSON object.
+.TP
+\fB\-\-remote\fR <\fIname\fR>
+The remote to use.
+The default is what \fBgit push\fR would use.
+.SS Options for watch and status
+A \fItime\fR is a number with a unit, such as 90s, 30m or 2h.
+.TP
+\fB\-\-since\fR <\fIcursor\fR>
+Continue from an earlier report, and stay quiet until there is news.
+.TP
+\fB\-\-head\fR <\fIsha\fR>
+The commit you just pushed.
+Wait for the forge to show it.
+.TP
+\fB\-\-own\fR
+Wake for comments from your own account too.
+.TP
+\fB\-\-timeout\fR <\fItime\fR>
+Stop waiting after this long.
+The default is 30m for \fBwatch\fR and 2m for \fBstatus\fR.
+.TP
+\fB\-\-interval\fR <\fItime\fR>
+Time between reads.
+The default is 30s.
+.TP
+\fB\-\-settle\fR <\fItime\fR>
+How long finished checks must stay unchanged.
+The default is 1m.
+.TP
+\fB\-\-appear\fR <\fItime\fR>
+How long to wait for a first check.
+The default is 2m.
+.TP
+\fB\-\-bot\-wait\fR <\fItime\fR>
+How long to wait for a requested bot review.
+The default is 5m.
+.SS Options for plan
+.TP
+\fB\-\-base\fR <\fIbranch\fR>
+The branch to land on.
+The default is the default branch of the project.
+.TP
+\fB\-\-forge\fR <\fIkind\fR>
+\fBgithub\fR or \fBgitlab\fR, if \fBgh\fR and \fBglab\fR can't tell.
+.SH EXIT STATUS
+.TP
+\fB0\fR
+ready, runs_passed, no_runs_observed, nothing_to_land, or a plan with a route
+.TP
+\fB1\fR
+attention, head_changed, closed, runs_failed, or a blocked plan
+.TP
+\fB2\fR
+usage, setup or forge client error
+.TP
+\fB3\fR
+timeout, pending
+.TP
+\fB130\fR
+interrupted
+.SH CONFIGURATION
+git-ship runs \fBgh\fR and \fBglab\fR as you set them up.
+To use another command for a URL:
+.PP
+.RS 4
+.nf
+git config \-\-global ship.https://github.com/acme.command '<command>'
+.fi
+.RE
+.SH SEE ALSO
+\fBgit\fR(1), \fBgh\fR(1), \fBglab\fR(1)
+.PP
+https://github.com/uinaf/git\-ship

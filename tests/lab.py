@@ -886,6 +886,16 @@ def skill_and_help():
 
 
 @case
+def man_page_matches_help():
+    out = lambda *a: subprocess.run([BIN, *a], capture_output=True, text=True).stdout
+    page = re.sub(r"\\f[BIR]", "", open(ROOT + "/man/man1/git-ship.1").read()).replace("\\-", "-")
+    told = set(re.findall(r"^\.TP\n(.+)$", page, re.M))
+    want = set(re.findall(r"^  (git ship \w+(?: \[url\])?|--[a-z-]+(?: <\w+>)?|\d+)  ", out("help"), re.M))
+    assert len(want) > 20 and told == want, f"missing {sorted(want - told)}, unknown {sorted(told - want)}"
+    assert f'version: "{out("version").split()[1]}"' in open(ROOT + "/package.blood").read()
+
+
+@case
 def every_code_is_explained():
     source = open(ROOT + "/src/forge.blood").read().split("pub enum Code {")[1].split("}")[0].split()
     codes = {re.sub(r"(?<!^)([A-Z])", r"_\1", c).lower() for c in source}
@@ -1562,7 +1572,7 @@ def plan_gitlab_pipelines():
         got = r.plan(glp(r, only_allow_merge_if_pipeline_succeeds=None)).expect(0, "request", direct=["requirements_unknown"])
 
 
-FAKES_ONLY = {"gl_malformed_input", "gh_flooded_pipes", "plan_interrupted", "plan_race_with_a_peer", "leftovers_after_a_merge", "plan_ambiguous_remote", "plan_reads_remote_urls", "plan_preferences_only_tighten", "plan_keeps_work_after_landing", "plan_usage_and_errors", "gh_errors", "gh_missing_program", "gh_interrupt_keeps_cursor", "cursors_are_scoped", "enterprise_host_and_tokens", "a_link_never_reaches_a_new_host", "custom_command", "gl_hostile_shas", "gl_self_hosted_tokens", "status_reads_once", "text_output", "bad_usage", "skill_and_help", "every_code_is_explained", "watch_finds_the_change_for_this_branch", "plan_says_what_comes_next", "resume_waits_for_news", "timeout_says_why", "gh_long_watch_reads_rules_once"}
+FAKES_ONLY = {"gl_malformed_input", "gh_flooded_pipes", "plan_interrupted", "plan_race_with_a_peer", "leftovers_after_a_merge", "plan_ambiguous_remote", "plan_reads_remote_urls", "plan_preferences_only_tighten", "plan_keeps_work_after_landing", "plan_usage_and_errors", "gh_errors", "gh_missing_program", "gh_interrupt_keeps_cursor", "cursors_are_scoped", "enterprise_host_and_tokens", "a_link_never_reaches_a_new_host", "custom_command", "gl_hostile_shas", "gl_self_hosted_tokens", "status_reads_once", "text_output", "bad_usage", "skill_and_help", "man_page_matches_help", "every_code_is_explained", "watch_finds_the_change_for_this_branch", "plan_says_what_comes_next", "resume_waits_for_news", "timeout_says_why", "gh_long_watch_reads_rules_once"}
 
 if not os.access(BIN, os.X_OK):
     sys.exit(f"no executable at {BIN}")
