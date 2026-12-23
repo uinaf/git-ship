@@ -1,0 +1,8 @@
+Package {
+    name: "gitship"
+    version: "0.1.0"
+    toolchain: "0.0.19"
+    src: "src"
+    entry: "gitship.main"
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

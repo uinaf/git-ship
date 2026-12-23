@@ -1,0 +1,121 @@
+namespace gitship
+
+pub enum Verdict {
+    Closed
+    Merged
+    HeadChanged { previous: str }
+    Attention { reasons: Vec<Reason> }
+    Waiting { reasons: Vec<Reason> }
+    Settled { blockers: Vec<Reason>, bots: Vec<Reason>, empty: bool }
+}
+
+priv fn satisfies(rule: Rule, c: Check, snap: Snapshot) -> bool {
+    if !c.eligible || c.sha != snap.head || c.name != rule.name { return false }
+    match (rule.producer, c.producer) {
+        (.None, _) => true
+        (.Some(want), .Some(got)) => want == got
+        (.Some(_), .None) => snap.mergeable
+    }
+}
+
+priv fn sort_check(c: Check, mut failed: Vec<Reason>, mut pending: Vec<Reason>) {
+    match c.state {
+        .Passed => {}
+        .Pending => { pending.push(reason("check_pending", c.name, c.url)) }
+        .Failed => { failed.push(reason("check_failed", c.name, c.url)) }
+        .Manual => { failed.push(reason("manual_action", c.name, c.url)) }
+    }
+}
+
+pub fn decide(m: Memory, snap: Snapshot) -> Verdict {
+    if snap.life is .Closed { return .Closed }
+    if snap.life is .Merged { return .Merged }
+    if m.head != snap.head { return .HeadChanged(m.head.clone()) }
+
+    let failed: Vec<Reason> = []
+    let pending: Vec<Reason> = []
+    for a in snap.activity {
+        if a.trusted && is_news(m, a, snap.viewer) { failed.push(reason("feedback", a.author, a.url)) }
+    }
+    let news = failed.len()
+
+    let ruled = false
+    if snap.required is .Some(rules) {
+        ruled = rules.len() > 0
+        for rule in rules {
+            let found = false
+            for c in snap.checks {
+                if satisfies(rule, c, snap) {
+                    found = true
+                    sort_check(c, mut failed, mut pending)
+                }
+            }
+            if !found { pending.push(reason("check_missing", rule.name, .None)) }
+        }
+    }
+    if !ruled {
+        for c in snap.checks {
+            if !c.optional && c.sha == snap.head { sort_check(c, mut failed, mut pending) }
+        }
+    }
+    if failed.len() > 0 {
+        if news > 0 {
+            for b in snap.blockers { if b.code != "rules_unmet" || pending.is_empty() { failed.push(b.clone()) } }
+        }
+        return .Attention(failed)
+    }
+    for wait in snap.waits { pending.push(wait.clone()) }
+    if pending.len() > 0 { return .Waiting(pending) }
+
+    let blockers = snap.blockers.clone()
+    if snap.required is .None { blockers.push(reason("requirements_unknown", "the forge did not show which checks are required", .Some(snap.url.clone()))) }
+    let bots: Vec<Reason> = []
+    for b in snap.bots { bots.push(reason("bot_reviewing", b, .None)) }
+    .Settled { blockers, bots, empty: snap.checks.len() == 0 }
+}
+
+pub fn decide_landed(snap: Snapshot) -> Verdict {
+    let failed: Vec<Reason> = []
+    let pending: Vec<Reason> = []
+    for c in snap.checks { sort_check(c, mut failed, mut pending) }
+    if pending.len() > 0 { return .Waiting(pending) }
+    .Settled { blockers: failed, bots: [], empty: snap.checks.len() == 0 }
+}
+
+@derive(Copy)
+pub struct Patience {
+    pub settle: u64 = 60_000_000_000
+    pub appear: u64 = 120_000_000_000
+    pub bots: u64 = 300_000_000_000
+}
+
+pub struct Hold {
+    pub started: u64
+    pub since: u64
+    pub signature: str = ""
+}
+
+pub struct Finished {
+    pub signature: str
+    pub empty: bool
+    pub bots: bool
+}
+
+pub fn signature(snap: Snapshot) -> str {
+    let parts: Vec<str> = []
+    for c in snap.checks {
+        let state = match c.state { .Pending => "0", .Passed => "1", .Failed => "2", .Manual => "3" }
+        parts.push("${c.name}\t${c.producer ?? 0}\t$state")
+    }
+    parts.sort()
+    "${snap.head}\n${snap.base}\n${std.text.join(parts, "\n")}"
+}
+
+pub fn holds(mut h: Hold, f: Finished, now: u64, p: Patience) -> bool {
+    if h.signature != f.signature {
+        h.signature = f.signature.clone()
+        h.since = now
+    }
+    let quiet = now - h.since
+    quiet < p.settle || (f.empty && now - h.started < p.appear) || (f.bots && quiet < p.bots)
+}
