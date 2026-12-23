@@ -8,6 +8,7 @@ case "$(uname -sm)" in
   "Linux aarch64") host=linux-arm64 ;;
   *) echo "no Blood toolchain for $(uname -sm)" >&2; exit 1 ;;
 esac
+version=$(sed -n 's/^"github:anomalyco\/blood" = "\([0-9.]*\)"$/\1/p' "$(dirname "$0")/../mise.toml")
 pin() {
   awk -v table="[tools.\"github:anomalyco/blood\".\"platforms.$host\"]" -v key="$1" '
     /^\[/ { here = $0 == table }
@@ -15,8 +16,8 @@ pin() {
 }
 url=$(pin url)
 sum=$(pin checksum)
-[[ $url == https://github.com/anomalyco/blood/releases/download/* && $sum =~ ^sha256:[0-9a-f]{64}$ ]] || {
-  echo "mise.lock has no Blood archive for $host" >&2
+[[ $url == "https://github.com/anomalyco/blood/releases/download/v$version/"* && $sum =~ ^sha256:[0-9a-f]{64}$ ]] || {
+  echo "mise.lock has no Blood $version archive for $host" >&2
   exit 1
 }
 
