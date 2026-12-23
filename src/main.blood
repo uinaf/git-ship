@@ -107,9 +107,11 @@ priv fn line(mut out: str, label: str, r: Reason) {
     if r.url is .Some(url) { out.push("    ${plain(url, 400)}\n") }
 }
 
+priv fn words(o: Outcome) -> str { std.json.encode(o).replace("\"", "").replace("_", " ") }
+
 pub fn describe(r: Report) -> str {
     let mark = if r.target.target.len() >= 40 { "@" } else if r.target.forge == "gitlab" { "!" } else { "#" }
-    let out = "${r.outcome.replace("_", " ")}  ${r.target.project}$mark${r.target.target}\n"
+    let out = "${words(r.outcome)}  ${r.target.project}$mark${r.target.target}\n"
     if r.url is .Some(url) { if !url.is_empty() { out.push("${plain(url, 400)}\n") } }
     if r.previous is .Some(sha) { out.push("previous  $sha\n") }
     if r.head is .Some(sha) { out.push("head      $sha\n") }
@@ -140,9 +142,17 @@ priv fn go(argv: Vec<str>) -> u8 needs { std.sys.Host } fails { Usage, Stopped, 
         other => { fail Usage { why: "unknown command $other" } }
     }
     let options = parse_options(argv)?
-    let env = child_env(std.sys.Env.vars(), options.request.target)
+    let q = options.request.clone()
+    let t = q.target.clone()
+    let started = std.sys.Clock.now()
+    let caller = Caller { program: t.forge.program(), host: t.host.clone(), env: child_env(std.sys.Env.vars(), t), deadline: started + q.timeout }
     let w = std.sys.Signals.open([.Int, .Term])?
-    let result = try wait(options.request, env, w)
+    let result = provide { Client.Cli(caller, w) } {
+        match t.forge {
+            .GitHub => provide { Forge.GitHub(t) } { try wait(q, started, w) }
+            .GitLab => provide { Forge.GitLab(t) } { try wait(q, started, w) }
+        }
+    }
     w.close()?
     match move result {
         .Ok(report) => {

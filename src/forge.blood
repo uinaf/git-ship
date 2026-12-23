@@ -1,0 +1,79 @@
+namespace gitship
+
+@derive(Copy, Eq)
+pub enum Life { Open, Merged, Closed }
+
+@derive(Copy, Eq)
+pub enum State { Pending, Passed, Failed, Manual }
+
+@derive(Eq, std.Json)
+pub struct Reason {
+    pub code: str
+    pub detail: Option<str> = .None
+    pub url: Option<str> = .None
+}
+
+pub struct Rule {
+    pub name: str
+    pub producer: Option<u64>
+}
+
+pub struct Check {
+    pub name: str
+    pub sha: str
+    pub state: State
+    pub producer: Option<u64> = .None
+    pub optional: bool = false
+    pub eligible: bool = true
+    pub url: Option<str> = .None
+}
+
+pub struct Activity {
+    pub id: str
+    pub at: i64
+    pub author: str
+    pub trusted: bool
+    pub url: Option<str>
+}
+
+pub struct Snapshot {
+    pub viewer: str
+    pub url: str
+    pub life: Life
+    pub head: str
+    pub base: str = ""
+    pub landed: Option<str> = .None
+    pub mergeable: bool = false
+    pub required: Option<Vec<Rule>> = .Some([])
+    pub checks: Vec<Check> = []
+    pub waits: Vec<Reason> = []
+    pub blockers: Vec<Reason> = []
+    pub bots: Vec<str> = []
+    pub activity: Vec<Activity> = []
+}
+
+pub fn reason(code: str, detail: str, url: Option<str>) -> Reason {
+    let known: Option<str> = if detail.is_empty() { .None } else { .Some(detail.clone()) }
+    Reason { code: code.clone(), detail: known, url: url.clone() }
+}
+
+pub fn is_bot_name(name: str) -> bool {
+    let lower = name.ascii_lower_str()
+    if lower == "gitlabduo" { return true }
+    for part in lower.replace("_", "-").replace("[", "-").replace("]", "-").split("-") {
+        if part == "bot" { return true }
+    }
+    false
+}
+
+pub fn instant(text: str) -> i64 fails { ReadError } {
+    let at = std.time.parse_rfc3339(text) catch { _ => fail ReadError.Transient("the forge returned an unreadable time") }
+    at.ns
+}
+
+/// What the watcher needs from a forge. Each read returns one consistent snapshot.
+pub service Forge {
+    fn change(number: u64) -> Snapshot fails { ReadError }
+    /// `branch` is set when the commit landed there. Then only the runs that landing started count.
+    fn commit(sha: str, branch: Option<str>) -> Snapshot fails { ReadError }
+}

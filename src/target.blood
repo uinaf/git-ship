@@ -1,7 +1,7 @@
 namespace gitship
 
 @derive(Copy, Eq)
-pub enum Forge { GitHub, GitLab }
+pub enum ForgeKind { GitHub, GitLab }
 
 @derive(Eq)
 pub enum Subject {
@@ -11,7 +11,7 @@ pub enum Subject {
 
 @derive(Eq)
 pub struct Target {
-    pub forge: Forge
+    pub forge: ForgeKind
     pub host: str
     pub project: str
     pub subject: Subject
@@ -19,8 +19,12 @@ pub struct Target {
 
 pub struct Usage { why: str }
 
-pub fn Forge.name(f: Forge) -> str {
+pub fn ForgeKind.name(f: ForgeKind) -> str {
     match f { .GitHub => "github", .GitLab => "gitlab" }
+}
+
+pub fn ForgeKind.program(f: ForgeKind) -> str {
+    match f { .GitHub => "gh", .GitLab => "glab" }
 }
 
 pub fn Target.key(t: Target) -> str {
@@ -80,7 +84,7 @@ pub fn parse_target(url: str) -> Target fails { Usage } {
     for i in 1..parts.len() {
         if parts[i] == "-" && dash is .None { dash = .Some(i) }
     }
-    let forge: Forge = if dash.is_some() { .GitLab } else { .GitHub }
+    let forge: ForgeKind = if dash.is_some() { .GitLab } else { .GitHub }
     let at: u64 = dash.unwrap_or(3)
     let kind: u64 = if forge is .GitLab { at + 1 } else { at }
     if at < 3 || parts.len() < kind + 2 { fail Usage { why: "want a pull request, merge request or commit URL" } }
