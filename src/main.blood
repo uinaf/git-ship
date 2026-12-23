@@ -7,12 +7,13 @@ const PLAN_NS: u64 = 120_000_000_000
 const VERSION: str = "0.1.0"
 
 const USAGE: str = """
-git-ship plans how a change can land and watches it until it does. It only reads.
+git-ship plans how a change can land and watches it until it does.
+It never pushes, merges or comments.
 
   git ship plan           explain how HEAD can land, and which checks it needs
   git ship watch [url]    wait until something needs you
   git ship status [url]   read it once
-  git ship skill          print the agent skill
+  git ship skill [agent]  print the agent skill, or show if claude, codex or opencode has it
   git ship help           print this text
   git ship version        print the version
 
@@ -36,6 +37,9 @@ Options for watch and status
 Options for plan
   --base <branch>    the branch to land on (the default branch)
   --forge <kind>     github or gitlab, if gh and glab can't tell
+
+Options for skill
+  --install          write the skill for that agent; your own edits stay
 
 Exit codes
   0    ready, runs_passed, no_runs_observed, nothing_to_land, or a plan with a route
@@ -321,8 +325,7 @@ priv fn go(argv: Vec<str>) -> u8 needs { std.sys.Host } fails { Usage, Stopped, 
             }
         }
         "skill" => {
-            alone(argv)?
-            std.sys.Stdio.write_out("${SKILL.trim()}\n")?
+            std.sys.Stdio.write_out(skill_command(argv)?)?
             0
         }
         "--version" | "version" => {

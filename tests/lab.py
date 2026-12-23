@@ -5,7 +5,7 @@ With --clients the real gh and glab talk to a TLS server on loopback port 443 in
 This needs Linux and permission to bind that port.
 Use --slow on a machine that takes long to start a process.
 """
-import base64, http.server, json, os, re, shutil, signal, ssl, subprocess, sys, tempfile, threading, time, urllib.parse
+import hashlib, base64, http.server, json, os, re, shutil, signal, ssl, subprocess, sys, tempfile, threading, time, urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.abspath(sys.argv[1])
@@ -881,9 +881,41 @@ def skill_and_help():
     for a in (["--help"], ["help"], ["-h"], ["watch", "--help"], ["plan", "-h"], ["skill", "--help"]):
         assert out(*a).returncode == 0 and "git ship watch" in out(*a).stdout, a
     assert out().returncode == 2 and out("--version").stdout == "git-ship 0.1.0\n"
-    for a, text in ((["watch", "--bogus"], "watch does not take --bogus"), (["watch", "--timeout=5m", "--bogus=1"], "watch does not take --bogus"), (["plan", "extra"], "plan does not take extra"), (["skill", "extra"], "skill takes no arguments"), (["watch", "--timeout", "--json"], "--timeout needs a value"), (["watch", "--json=1"], "--json takes no value"), (["watch", "--timeout", "-5s"], "--timeout: want a time"), (["watch", "--settle=abc"], "--settle: want a time"), (["ship"], "unknown command ship")):
+    for a, text in ((["watch", "--bogus"], "watch does not take --bogus"), (["watch", "--timeout=5m", "--bogus=1"], "watch does not take --bogus"), (["plan", "extra"], "plan does not take extra"), (["skill", "extra"], "want claude, codex or opencode"), (["skill", "--install"], "--install needs an agent"), (["skill", "codex", "claude"], "want one agent"), (["watch", "--timeout", "--json"], "--timeout needs a value"), (["watch", "--json=1"], "--json takes no value"), (["watch", "--timeout", "-5s"], "--timeout: want a time"), (["watch", "--settle=abc"], "--settle: want a time"), (["ship"], "unknown command ship")):
         r = out(*a)
         assert r.returncode == 2 and text in r.stderr and "git ship help" in r.stderr, (a, r.stderr)
+
+
+@case
+def skill_installs_without_overwriting():
+    with tempfile.TemporaryDirectory() as home:
+        home = os.path.realpath(home)
+        def go(agent, *a, code=0, **env):
+            r = subprocess.run([BIN, "skill", agent, *a], capture_output=True, text=True, env={"HOME": home, **env})
+            assert r.returncode == code, (r.stdout, r.stderr)
+            return r.stdout + r.stderr
+        text = open(ROOT + "/skills/git-ship/SKILL.md").read()
+        for agent, place, env in (("claude", ".claude", {}), ("codex", ".agents", {}), ("opencode", ".config/opencode", {}), ("claude", "c", {"CLAUDE_CONFIG_DIR": home + "/c"}), ("opencode", "x/opencode", {"XDG_CONFIG_HOME": home + "/x"})):
+            path = f"{home}/{place}/skills/git-ship/SKILL.md"
+            assert "not installed" in go(agent, **env) and not os.path.exists(path)
+            assert go(agent, "--install", **env) == f"installed  {path}\n" == go(agent, "--install", **env) == go(agent, **env)
+            assert open(path).read().startswith(text)
+        def put(body):
+            open(path, "w").write(body)
+            return body
+        env = {"XDG_CONFIG_HOME": home + "/x"}
+        old = "An older skill\n"
+        put(f"{old}\n<!-- git-ship skill {hashlib.sha256(old.encode()).hexdigest()} -->\n")
+        assert "outdated" in go("opencode", **env)
+        go("opencode", "--install", **env)
+        good = open(path).read()
+        for mine, why in ((good.replace("poll", "wait"), "edited it"), (good + "Mine\n", "edited it"), (text, "didn't write it"), ("", "didn't write it")):
+            put(mine)
+            assert why in go("opencode", "--install", code=2, **env) and open(path).read() == mine
+        os.remove(path)
+        os.symlink(home + "/elsewhere", path)
+        go("opencode", "--install", code=2, **env)
+        assert not os.path.exists(home + "/elsewhere")
 
 
 @case
@@ -891,7 +923,7 @@ def man_page_matches_help():
     out = lambda *a: subprocess.run([BIN, *a], capture_output=True, text=True).stdout
     page = re.sub(r"\\f[BIR]", "", open(ROOT + "/man/man1/git-ship.1").read()).replace("\\-", "-")
     told = set(re.findall(r"^\.TP\n(.+)$", page, re.M))
-    want = set(re.findall(r"^  (git ship \w+(?: \[url\])?|--[a-z-]+(?: <\w+>)?|\d+)  ", out("help"), re.M))
+    want = set(re.findall(r"^  (git ship \w+(?: \[\w+\])?|--[a-z-]+(?: <\w+>)?|\d+)  ", out("help"), re.M))
     assert len(want) > 20 and told == want, f"missing {sorted(want - told)}, unknown {sorted(told - want)}"
     assert f'version: "{out("version").split()[1]}"' in open(ROOT + "/package.blood").read()
 
@@ -1727,7 +1759,7 @@ def watch_finds_a_checked_out_fork_branch():
         GH.run([here], url="", at=r).expect(0, "ready", [])
 
 
-FAKES_ONLY = {"an_outage_is_waited_out", "warnings_do_not_hide_the_error", "a_renamed_project_keeps_its_cursor", "plan_knows_a_merged_request", "watch_finds_a_checked_out_fork_branch", "plan_matches_the_base", "landing_ignores_other_branches", "gl_malformed_input", "gh_flooded_pipes", "plan_interrupted", "plan_race_with_a_peer", "leftovers_after_a_merge", "plan_ambiguous_remote", "plan_reads_remote_urls", "plan_preferences_only_tighten", "plan_keeps_work_after_landing", "plan_usage_and_errors", "gh_errors", "gh_missing_program", "gh_interrupt_keeps_cursor", "cursors_are_scoped", "enterprise_host_and_tokens", "a_link_never_reaches_a_new_host", "custom_command", "gl_hostile_shas", "gl_self_hosted_tokens", "status_reads_once", "text_output", "bad_usage", "skill_and_help", "man_page_matches_help", "every_code_is_explained", "watch_finds_the_change_for_this_branch", "plan_says_what_comes_next", "resume_waits_for_news", "timeout_says_why", "gh_long_watch_reads_rules_once"}
+FAKES_ONLY = {"skill_installs_without_overwriting", "an_outage_is_waited_out", "warnings_do_not_hide_the_error", "a_renamed_project_keeps_its_cursor", "plan_knows_a_merged_request", "watch_finds_a_checked_out_fork_branch", "plan_matches_the_base", "landing_ignores_other_branches", "gl_malformed_input", "gh_flooded_pipes", "plan_interrupted", "plan_race_with_a_peer", "leftovers_after_a_merge", "plan_ambiguous_remote", "plan_reads_remote_urls", "plan_preferences_only_tighten", "plan_keeps_work_after_landing", "plan_usage_and_errors", "gh_errors", "gh_missing_program", "gh_interrupt_keeps_cursor", "cursors_are_scoped", "enterprise_host_and_tokens", "a_link_never_reaches_a_new_host", "custom_command", "gl_hostile_shas", "gl_self_hosted_tokens", "status_reads_once", "text_output", "bad_usage", "skill_and_help", "man_page_matches_help", "every_code_is_explained", "watch_finds_the_change_for_this_branch", "plan_says_what_comes_next", "resume_waits_for_news", "timeout_says_why", "gh_long_watch_reads_rules_once"}
 
 if not os.access(BIN, os.X_OK):
     sys.exit(f"no executable at {BIN}")
