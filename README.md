@@ -113,6 +113,8 @@ permission to merge.
 - A check counts only for the current head and, where the rule names one, the
   right app.
 - A required check that never starts stays pending. It never becomes a pass.
+- A workflow that a maintainer must approve is reported as `workflow_approval`. A
+  skipped GitLab pipeline is never a pass.
 - If the forge hides the rules, you get `requirements_unknown`.
 - On GitHub, a required approval must name the current head, even if GitHub
   still accepts an older one.
@@ -163,4 +165,6 @@ python3 -I tests/lab.py dist/git-ship --clients   # real ones, Linux, binds port
 python3 -I tests/mutants.py                       # the tests must catch each bug
 ```
 
-No test needs an account or the network.
+No test needs an account or the network. To prove a checkout from scratch, run
+[`tests/guest.sh`](tests/guest.sh) on a throwaway machine. It builds and tests
+offline, and refuses to start if it finds a way out or a credential.

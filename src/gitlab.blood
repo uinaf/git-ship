@@ -78,7 +78,7 @@ struct GlProject {
 struct GlBranch { commit: GlCommit, protected: bool, can_push: Option<bool> }
 
 @derive(std.Json)
-struct GlAccess { access_level: Option<u64>, user_id: Option<u64> }
+struct GlAccess { access_level: Option<u64>, user_id: Option<u64>, group_id: Option<u64>, deploy_key_id: Option<u64> }
 
 @derive(std.Json)
 struct GlProtected { name: str, push_access_levels: Vec<GlAccess> = [], code_owner_approval_required: Option<bool> }
@@ -101,7 +101,7 @@ struct GlPushRule {
 
 struct GlRole { me: GlUser, level: u64 }
 
-pub struct GlPeople { viewer: str, insiders: Vec<str> }
+pub struct GlPeople { viewer: str, insiders: Vec<str>, hidden: bool = false }
 
 pub fn gitlab_state(status: str, optional: bool) -> State {
     match status {
@@ -115,6 +115,7 @@ pub fn gitlab_state(status: str, optional: bool) -> State {
 pub fn gitlab_people(t: Target) -> GlPeople needs { Client } fails { ReadError } {
     let me = client_get<GlUser>("user")?
     let insiders: Vec<str> = []
+    let hidden = false
     match (try client_list<GlMember>("projects/${encoded(t.project)}/members/all")) {
         .Ok(members) => {
             for m in members {
@@ -129,10 +130,10 @@ pub fn gitlab_people(t: Target) -> GlPeople needs { Client } fails { ReadError }
                 if trusted { insiders.push(m.username.clone()) }
             }
         }
-        .Err(.Denied(_)) => {}
+        .Err(.Denied(_)) => { hidden = true }
         .Err(e) => fail e
     }
-    GlPeople { viewer: me.username, insiders }
+    GlPeople { viewer: me.username, insiders, hidden }
 }
 
 priv fn is_bot(u: GlUser) -> bool { (u.bot ?? false) || is_bot_name(u.username) }
@@ -181,8 +182,9 @@ pub fn gitlab_merge(t: Target, number: u64, people: GlPeople, rules: Vec<BotRule
             current = true
             let state = gitlab_state(p.status, false)
             running = state is .Pending
-            snap.checks.push(Check { name: "pipeline ${p.id}", sha: head.clone(), state, url: p.web_url.clone() })
+            if p.status == "skipped" { snap.notes.push(reason("pipeline_skipped", "pipeline ${p.id}", p.web_url)) } else { snap.checks.push(Check { name: "pipeline ${p.id}", sha: head.clone(), state, url: p.web_url.clone() }) }
             for j in client_list<GlJob>("$source/pipelines/${p.id}/jobs")? {
+                if j.status == "skipped" { continue }
                 let state = gitlab_state(j.status, j.allow_failure)
                 snap.checks.push(Check { name: j.name.clone(), sha: head.clone(), state, optional: j.allow_failure, url: j.web_url.clone() })
             }
@@ -220,6 +222,7 @@ pub fn gitlab_merge(t: Target, number: u64, people: GlPeople, rules: Vec<BotRule
 
     for r in client_list<GlReviewer>("$base/reviewers")? {
         match r.state {
+            "review_failed" => { snap.notes.push(reason("review_failed", r.user.username, link)) }
             "requested_changes" => { snap.blockers.push(reason("changes_requested", r.user.username, link)) }
             "unreviewed" | "review_started" => {
                 if is_bot(r.user) { add_bot(mut snap, r.user.username) } else { snap.blockers.push(reason("review_requested", r.user.username, link)) }
@@ -227,6 +230,8 @@ pub fn gitlab_merge(t: Target, number: u64, people: GlPeople, rules: Vec<BotRule
             _ => {}
         }
     }
+
+    if people.hidden { snap.blockers.push(reason("members_hidden", "the forge did not show whose feedback to trust", link)) }
 
     let awards = [a.clone() for a in client_list<GlAward>("$base/award_emoji")? if a.name == "eyes" && is_bot(a.user)]
     let head_at: i64 = 0
@@ -271,7 +276,7 @@ pub fn gitlab_commit(t: Target, sha: str, branch: Option<str>, viewer: str) -> S
     for path in [query, "$query&source=parent_pipeline"] {
         for p in client_list<GlPipeline>(path)? {
             let source: str = p.source.clone() ?? ""
-            if p.sha != sha || source == "schedule" { continue }
+            if p.sha != sha || source == "schedule" || p.status == "skipped" { continue }
             if branch.is_some() && (source == "web" || source == "merge_request_event") { continue }
             let key: str = if source == "parent_pipeline" { "child ${p.id}" } else { "$source\n${p.branch.clone() ?? ""}" }
             let check = Check { name: "pipeline ${p.id}", sha: sha.clone(), state: gitlab_state(p.status, false), url: p.web_url.clone() }
@@ -309,7 +314,7 @@ pub fn covers(pattern: str, branch: str) -> bool {
 priv fn grants(p: GlProtected, role: GlRole) -> bool {
     for a in p.push_access_levels {
         if a.user_id.is_some() && a.user_id == role.me.id { return true }
-        if a.user_id is .None && (a.access_level ?? 0) >= 30 && role.level >= (a.access_level ?? 0) { return true }
+        if a.user_id is .None && a.group_id is .None && a.deploy_key_id is .None && (a.access_level ?? 0) >= 30 && role.level >= (a.access_level ?? 0) { return true }
     }
     false
 }

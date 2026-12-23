@@ -30,6 +30,9 @@ MUTANTS = [
     ("forget an edited bot comment", "cursor.blood", "for a in snap.activity { if !a.quiet && a.at + OVERLAP_NS", "for a in snap.activity { if a.at + OVERLAP_NS", "gh_bot_rules"),
     ("call a queued change ready", "github.blood", "if p.is_in_merge_queue ?? false {", "if false {", "gh_queue_and_auto_merge"),
     ("offer to delete unmerged work", "checkout.blood", "?? \"\") != change.head {", "?? \"\") == \"\" {", "leftovers_after_a_merge"),
+    ("miss workflows that wait for approval", "decide.blood", "for u in snap.urgent { failed.push(u.clone()) }", "", "gh_workflow_waits_for_approval"),
+    ("pass a skipped pipeline", "gitlab.blood", "if p.status == \"skipped\" { snap.notes", "if false { snap.notes", "gl_skipped_pipeline_is_not_a_pass"),
+    ("ignore push rulesets", "github.blood", "if s.target == \"push\" && ", "if false && ", "plan_hidden_protection_never_allows_a_push"),
     ("print escapes", "process.blood", "if c >= 32 && ", "if ", "text_output"),
 ]
 lab = threading.Lock()
@@ -45,19 +48,27 @@ def survives(mutant):
             shutil.copy(f"{ROOT}/{part}", d)
         path = f"{d}/src/{file}"
         text = open(path).read()
-        if text.count(old) != 1:
+        if old and text.count(old) != 1:
             return f"found {text.count(old)} matches in {file}"
-        open(path, "w").write(text.replace(old, new))
+        if old:
+            open(path, "w").write(text.replace(old, new))
         built = subprocess.run(["blood", "build", "-o", "git-ship"], cwd=d, capture_output=True, text=True)
         if built.returncode:
             return f"does not build\n{built.stdout}{built.stderr}"
         with lab:
-            got = subprocess.run([sys.executable, "-I", "tests/lab.py", "git-ship", want], cwd=d, capture_output=True, text=True)
+            got = subprocess.run([sys.executable, "-I", "tests/lab.py", "git-ship", *want.split()], cwd=d, capture_output=True, text=True)
+        if not old:
+            return got.stdout + got.stderr if got.returncode else None
         return None if f"FAIL {want}" in got.stdout else "alive"
     finally:
         shutil.rmtree(d)
 
 
+cases = sorted({m[4] for m in MUTANTS})
+broken = survives(("nothing", "main.blood", "", "", " ".join(cases)))
+if broken:
+    sys.exit(f"the tests fail without any bug, so they can't prove anything\n{broken}")
+print(f"passed  {len(cases)} cases without a bug", flush=True)
 bad = 0
 with concurrent.futures.ThreadPoolExecutor(4) as pool:
     for mutant, why in zip(MUTANTS, pool.map(survives, MUTANTS)):

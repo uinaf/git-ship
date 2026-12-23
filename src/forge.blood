@@ -52,6 +52,10 @@ pub struct Snapshot {
     pub checks: Vec<Check> = []
     pub waits: Vec<Reason> = []
     pub blockers: Vec<Reason> = []
+    /// Needs a person now, even while checks run.
+    pub urgent: Vec<Reason> = []
+    /// Worth telling, but nothing to wait for.
+    pub notes: Vec<Reason> = []
     pub bots: Vec<str> = []
     pub activity: Vec<Activity> = []
     pub source: Option<Source> = .None

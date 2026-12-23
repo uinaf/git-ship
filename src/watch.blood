@@ -183,6 +183,7 @@ priv fn settle(mut s: Watch, snap: Snapshot, seen: str, blockers: Vec<Reason>, b
         return false
     }
     s.last.reasons = blockers.clone()
+    for n in snap.notes { s.last.reasons.push(n.clone()) }
     for b in bots { s.last.reasons.push(b.clone()) }
     if s.landed() {
         s.last.outcome = if empty { .NoRunsObserved } else if blockers.len() > 0 { .RunsFailed } else { .RunsPassed }
@@ -235,6 +236,7 @@ priv fn after_read(mut s: Watch, snap: Snapshot, now: u64, pause: u64) -> Next n
         .Attention(reasons) => {
             s.last.outcome = .Attention
             s.last.reasons = reasons
+            for n in snap.notes { s.last.reasons.push(n.clone()) }
             s.last.cursor = .Some(seen)
             return .Done
         }

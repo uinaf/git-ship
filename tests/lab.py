@@ -12,8 +12,11 @@ CLIENTS = "--clients" in sys.argv
 PICKED = [a for a in sys.argv[2:] if a != "--clients"]
 A, B, C, M = "a1" * 20, "b2" * 20, "c3" * 20, "d4" * 20
 T0 = "2026-01-02T03:04:05Z"
-FAST = ["--interval", "30ms", "--settle", "90ms", "--appear", "150ms", "--bot-wait", "250ms", "--timeout", "3s"]
+FAST = ["--interval", "30ms", "--settle", "90ms", "--appear", "150ms", "--bot-wait", "250ms", "--timeout", "8s"]
 CASES = []
+DENIED = {"_exit": 1, "_err": "gh: Not Found (HTTP 404)\n"}
+GL_DENIED = {"_exit": 1, "_err": "glab: 403 Forbidden (HTTP 403)\n"}
+GL_ABSENT = {"_exit": 1, "_err": "glab: 404 Not Found (HTTP 404)\n"}
 MISSING = object()
 
 
@@ -188,7 +191,7 @@ GH = Lab("gh", "github.com", "https://github.com/acme/tool/pull/7", ["graphql:pu
 
 
 def page(nodes, after=None):
-    return {"pageInfo": {"hasNextPage": after is not None, "endCursor": after}, "nodes": nodes}
+    return {"pageInfo": {"hasNextPage": after is not None, "endCursor": after or ("Nw" if nodes else None)}, "nodes": nodes}
 
 
 def run(name="verify", conclusion="SUCCESS", app=15368, id=1, event="pull_request", wf=9, branch="topic"):
@@ -228,7 +231,8 @@ RULED = merge(OPEN, {"repos/acme/tool/rules/branches/main": rules(("verify", 153
 
 
 def gh(p, base=RULED, **more):
-    return merge(base, {"graphql:pull:acme/tool:7": p, "repos/acme/tool/issues/7/reactions?content=eyes": [], **more})
+    runs = {f"repos/acme/tool/actions/runs?head_sha={sha}": {"workflow_runs": []} for sha in (A, B)}
+    return merge(base, {**runs, "graphql:pull:acme/tool:7": p, "repos/acme/tool/issues/7/reactions?content=eyes": [], **more})
 
 
 @case
@@ -445,6 +449,14 @@ def gh_errors():
 
 
 @case
+def gh_flooded_pipes():
+    r = GH.run([{"graphql:pull:acme/tool:7": {"_exit": 1, "_flood": True}}], "--timeout", "20s").expect(2)
+    assert len(r.calls) == 3 and r.ms < 10000 and len(r.err) < 2000
+    r = GH.run([{"graphql:pull:acme/tool:7": {"_exit": 0, "_flood": True, "_err": "noise"}}], "--timeout", "20s").expect(2)
+    assert "unexpected forge response" in r.err
+
+
+@case
 def gh_missing_program():
     r = GH.run([{}], path=False).expect(2)
     assert "cannot run gh" in r.err and r.ms < 2000
@@ -611,7 +623,7 @@ def gl_self_hosted_tokens():
 @case
 def status_reads_once():
     r = GH.run([gh(pull(A, [run()]))], cmd="status", fast=False).expect(0, "ready", [])
-    assert r.ms < 3000 and len(r.calls) == 4
+    assert r.ms < 3000 and len(r.calls) == 5
     GH.run([gh(pull(A, [run(conclusion=None)]))], cmd="status", fast=False).expect(3, "pending", ["check_pending"])
     GL.run([gl(pipe("failed"))], cmd="status", fast=False).expect(1, "attention", ["check_failed"])
 
@@ -652,6 +664,55 @@ def gh_eyes_mean_a_bot_is_working():
     assert r.ms >= 250 and r.json["reasons"][0]["detail"] == "reviewer"
     GH.run([gh(p, **eyes("reviewer[bot]", "Bot", "2026-01-02T03:04:04Z"))]).expect(0, "ready", [])
     GH.run([gh(p, **eyes("dev", "User", T0))]).expect(0, "ready", [])
+
+
+@case
+def gh_workflow_waits_for_approval():
+    key = f"repos/acme/tool/actions/runs?head_sha={A}"
+    held = lambda **kw: {key: {"workflow_runs": [action(5, "action_required", "pull_request", **kw)]}}
+    for checks, base in (([], OPEN), ([run("label", "SKIPPED")], OPEN), ([], RULED)):
+        r = GH.run([gh(pull(A, checks), base, **held())]).expect(1, "attention", ["workflow_approval"])
+        assert r.json["reasons"][0]["detail"] == "deploy"
+    early = {key: {"workflow_runs": [{**action(5, None, "pull_request"), "status": "action_required"}]}}
+    GH.run([gh(pull(A), OPEN, **early)]).expect(1, "attention", ["workflow_approval"])
+    rerun = {key: {"workflow_runs": [action(6, "success", "pull_request"), action(5, "action_required", "pull_request")]}}
+    GH.run([gh(pull(A, [run()]), **rerun)]).expect(0, "ready", [])
+    GH.run([gh(pull(A, [run()]), **{key: DENIED})]).expect(0, "ready", [])
+
+
+@case
+def gh_hidden_reviewer():
+    GH.run([gh(pull(A, [run()], reviewRequests={"nodes": [{"requestedReviewer": None}]}))]).expect(1, "attention", ["review_requested"])
+
+
+@case
+def gl_skipped_pipeline_is_not_a_pass():
+    GL.run([gl(pipe("skipped"), [job(status="skipped")])]).expect(0, "ready", ["pipeline_skipped", "no_checks_observed"])
+    GL.run([gl(pipe("skipped"), [], "ci_must_pass")]).expect(1, "attention", ["merge_blocked", "pipeline_skipped", "no_checks_observed"])
+    q = f"{P}/pipelines?sha={M}&ref=main"
+    GL.run([gl(state="merged", merge_commit_sha=M, **{f"{P}/repository/commits/{M}": {"id": M}, q: [pipe("skipped", 80, M, "push", "main")], q + "&source=parent_pipeline": []})]).expect(0, "no_runs_observed")
+
+
+@case
+def gl_hidden_members():
+    GL.run([gl(**{P + "/members/all": GL_DENIED}, discussions=[talk(1)])]).expect(1, "attention", ["members_hidden"])
+    GL.run([gl(reviewers=[{"user": {"username": "GitLabDuo"}, "state": "review_failed"}])]).expect(0, "ready", ["review_failed"])
+    GL.run([gl(pipe("failed"), [], reviewers=[{"user": {"username": "GitLabDuo"}, "state": "review_failed"}])]).expect(1, "attention", ["check_failed", "review_failed"])
+
+
+@case
+def gl_head_change():
+    r = GL.run([gl(pipe("running")), gl(pipe(sha=B, id=71), head=B)]).expect(1, "head_changed", [], previous=A, head=B)
+    GL.run([gl(pipe(sha=B, id=71), head=B)], "--since", r.cursor).expect(0, "ready", [], head=B)
+    GL.run([gl(pipe(sha=C, id=72), head=C)], "--since", r.cursor).expect(1, "head_changed", [], previous=B, head=C)
+
+
+@case
+def gl_malformed_input():
+    for junk in ("", "{", "null", "[]", '{"iid":5}'):
+        GL.run([gl(**{MR: {"_exit": 0, "_out": junk}})]).expect(2)
+    r = GL.run([gl()]).expect(0, "ready")
+    assert not GL.run([{}], "--since", "v2." + r.cursor[3:]).expect(2).calls
 
 
 @case
@@ -802,7 +863,6 @@ class Planned:
 
 
 GHP, GLP = Lab("gh", "github.com", "", []), Lab("glab", "gitlab.com", "", [])
-DENIED = {"_exit": 1, "_err": "gh: Not Found (HTTP 404)\n"}
 
 
 def on_commit(sha, *nodes, known=True):
@@ -814,7 +874,7 @@ def ghp(repo, *evidence, tip=None, rules=(), protected=False, classic=None, deta
     tip = tip or repo.base
     base = {"name": "main", "commit": {"sha": tip}, "protected": protected or bool(rules), "protection": {"enabled": bool(classic)}}
     out = {"repos/acme/tool": {"html_url": "https://github.com/acme/tool", "default_branch": "main", "archived": False, "permissions": {"admin": push, "push": push}, **project},
-           "repos/acme/tool/branches/main": base, "repos/acme/tool/rules/branches/main": list(rules)}
+           "repos/acme/tool/branches/main": base, "repos/acme/tool/rules/branches/main": list(rules), "repos/acme/tool/rulesets?targets=push&includes_parents=true": []}
     if classic:
         out["repos/acme/tool/branches/main/protection"] = details if details is not None else DENIED
     out.update(landed(tip, runs=runs))
@@ -842,6 +902,8 @@ def plan_hidden_protection_never_allows_a_push():
         step = ghp(r)
         step["repos/acme/tool/rules/branches/main"] = DENIED
         r.plan(step).expect(0, "request", direct=["rules_hidden", "requirements_unknown"], notes=["requirements_unknown"])
+        for sets, codes in ((DENIED, ["rules_hidden"]), ([{"name": "paths", "target": "push", "enforcement": "active"}], ["rule_not_checked"]), ([{"name": "paths", "target": "push", "enforcement": "evaluate"}], [])):
+            r.plan(merge(ghp(r), {"repos/acme/tool/rulesets?targets=push&includes_parents=true": sets})).expect(0, "request" if codes else "direct", direct=codes)
         step = ghp(r, protected=True)
         step["repos/acme/tool/branches/main/protection"] = DENIED
         r.plan(step).expect(0, "request", direct=["protection_hidden"])
@@ -871,6 +933,39 @@ def plan_moved_base():
         peer = r.commit("peer")
         r.git("switch", "-q", "topic")
         r.plan(ghp(r, run(), tip=peer, rules=NEED)).expect(0, "request", direct=["base_moved", "checks_required"], verified_fast_forward=["base_moved"])
+
+
+@case
+def plan_race_with_a_peer():
+    with Repo() as r, tempfile.TemporaryDirectory(prefix="git-ship-origin-") as d:
+        r.git("init", "-q", "--bare", "-b", "main", d + "/origin")
+        r.git("push", "-q", d + "/origin", "main")
+        r.plan(ghp(r)).expect(0, "direct")
+        r.git("clone", "-q", d + "/origin", d + "/peer")
+        r.git("-C", d + "/peer", "commit", "-q", "--allow-empty", "-m", "peer")
+        r.git("-C", d + "/peer", "push", "-q", "origin", "main")
+        moved = r.git("-C", d + "/peer", "rev-parse", "HEAD")
+        try:
+            r.git("push", d + "/origin", r.head + ":refs/heads/main")
+        except subprocess.CalledProcessError as e:
+            assert "rejected" in e.stderr, e.stderr
+        else:
+            raise AssertionError("a stale push went through")
+        assert r.git("-C", d + "/origin", "rev-parse", "main") == moved
+        r.plan(ghp(r, tip=moved)).expect(0, "request", direct=["base_moved"])
+        r.git("fetch", "-q", d + "/origin", "main")
+        r.plan(ghp(r, tip=moved)).expect(0, "request", direct=["base_moved"])
+        r.git("rebase", "-q", moved)
+        r.head = r.git("rev-parse", "HEAD")
+        r.plan(ghp(r, tip=moved)).expect(0, "direct")
+
+
+@case
+def plan_interrupted():
+    with Repo() as r:
+        step = merge(ghp(r), {"repos/acme/tool": {"_exit": 0, "_hang": True}})
+        got = r.plan(step, sig=signal.SIGINT).r
+        assert got.code == 130 and not got.out and not got.orphans and got.ms < 1500, (got.code, got.err, got.orphans)
 
 
 @case
@@ -1044,9 +1139,9 @@ def glp(repo, *pipes, tip=None, protected=None, level=40, can_push=True, known=T
     q = lambda sha: f"{P}/pipelines?sha={sha}"
     out = {P: {"web_url": "https://gitlab.com/group/sub/tool", "default_branch": "main", "archived": False, "merge_trains_enabled": False, "merge_pipelines_enabled": False, "only_allow_merge_if_pipeline_succeeds": False, **project},
            P + "/repository/branches/main": {"name": "main", "commit": {"id": tip}, "protected": protected is not None, "can_push": can_push},
-           "user": {"id": 9, "username": "me"}, P + "/push_rule": None if level and level >= 40 else {"_exit": 1, "_err": "glab: 403 Forbidden (HTTP 403)"}, P + "/members/all": [], P + "/members/all/9": {"id": 9, "username": "me", "access_level": level} if level else DENIED,
+           "user": {"id": 9, "username": "me"}, P + "/push_rule": None if level and level >= 40 else {"_exit": 1, "_err": "glab: 403 Forbidden (HTTP 403)"}, P + "/members/all": [], P + "/members/all/9": {"id": 9, "username": "me", "access_level": level} if level else GL_ABSENT,
            f"{P}/repository/commits/{tip}": {"id": tip}, q(tip) + "&ref=main": [pipe("success", 90, tip, "push", "main")], q(tip) + "&ref=main&source=parent_pipeline": [],
-           f"{P}/repository/commits/{repo.head}": {"id": repo.head} if known else DENIED, q(repo.head): list(pipes)}
+           f"{P}/repository/commits/{repo.head}": {"id": repo.head} if known else GL_ABSENT, q(repo.head): list(pipes)}
     if protected is not None:
         out[P + "/protected_branches"] = protected
     return out
@@ -1063,13 +1158,16 @@ def plan_gitlab_routes():
         r.plan(glp(r, protected=[guard("main", 40)])).expect(0, "direct")
         r.plan(glp(r, protected=[guard("ma*n", 40)])).expect(0, "direct")
         r.plan(glp(r, protected=[guard("release/*", 40)])).expect(0, "request", direct=["protection_hidden"])
-        r.plan(glp(r, protected=DENIED)).expect(0, "request", direct=["protection_hidden"])
+        r.plan(glp(r, protected=GL_DENIED)).expect(0, "request", direct=["protection_hidden"])
         r.plan(glp(r, protected=[guard("main", 0)])).expect(0, "request", direct=["push_restricted"])
+        for grant in ({"group_id": 7}, {"deploy_key_id": 8}):
+            other = [{"name": "main", "push_access_levels": [{"access_level": 40, "user_id": None, **grant}]}]
+            r.plan(glp(r, protected=other)).expect(0, "request", direct=["push_restricted"])
         r.plan(glp(r, protected=[guard("main", 40)], level=30)).expect(0, "request", direct=["push_restricted", "rules_hidden"])
         r.plan(glp(r, protected=[guard("main", 40)], level=None)).expect(0, "request", direct=["push_restricted", "rules_hidden"])
         r.plan(glp(r, protected=[guard("main", 40, owners=True)])).expect(0, "request", direct=["review_required"])
         r.plan(glp(r, level=30)).expect(0, "request", direct=["rules_hidden"])
-        for rule, codes in ((DENIED, []), ({"max_file_size": 0, "commit_message_regex": "", "reject_unsigned_commits": None}, []), ({"reject_unsigned_commits": True}, ["unsigned_commits"]), ({"commit_message_regex": "x"}, ["rule_not_checked"]), ({"prevent_secrets": True}, ["rule_not_checked"])):
+        for rule, codes in ((GL_ABSENT, []), ({"max_file_size": 0, "commit_message_regex": "", "reject_unsigned_commits": None}, []), ({"reject_unsigned_commits": True}, ["unsigned_commits"]), ({"commit_message_regex": "x"}, ["rule_not_checked"]), ({"prevent_secrets": True}, ["rule_not_checked"])):
             r.plan(merge(glp(r), {P + "/push_rule": rule})).expect(0, "request" if codes else "direct", direct=codes)
         r.plan(glp(r, can_push=False)).expect(0, "request", direct=["no_push_access"])
 
@@ -1089,7 +1187,7 @@ def plan_gitlab_pipelines():
         got = r.plan(glp(r, only_allow_merge_if_pipeline_succeeds=None)).expect(0, "request", direct=["requirements_unknown"])
 
 
-FAKES_ONLY = {"leftovers_after_a_merge", "plan_ambiguous_remote", "plan_reads_remote_urls", "plan_preferences_only_tighten", "plan_keeps_work_after_landing", "plan_usage_and_errors", "gh_errors", "gh_missing_program", "gh_interrupt_keeps_cursor", "cursors_are_scoped", "enterprise_host_and_tokens", "gl_self_hosted_tokens", "status_reads_once", "text_output", "bad_usage", "skill_and_help"}
+FAKES_ONLY = {"gl_malformed_input", "gh_flooded_pipes", "plan_interrupted", "plan_race_with_a_peer", "leftovers_after_a_merge", "plan_ambiguous_remote", "plan_reads_remote_urls", "plan_preferences_only_tighten", "plan_keeps_work_after_landing", "plan_usage_and_errors", "gh_errors", "gh_missing_program", "gh_interrupt_keeps_cursor", "cursors_are_scoped", "enterprise_host_and_tokens", "gl_self_hosted_tokens", "status_reads_once", "text_output", "bad_usage", "skill_and_help"}
 
 if not os.access(BIN, os.X_OK):
     sys.exit(f"no executable at {BIN}")
