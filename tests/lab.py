@@ -116,10 +116,11 @@ class Lab:
 
     def run(self, steps, *args, patient=True, **kw):
         """A timeout in ms counts only if git-ship read every step and came back for more. A slow machine gets a longer one."""
-        for scale in (1, 4, 16, 64):
+        short = any(b == "--timeout" and a.endswith("ms") for b, a in zip(args, args[1:]))
+        for scale in (1, 4, 16, 64) if patient and short else (1,):
             longer = tuple(f"{int(a[:-2]) * scale}ms" if b == "--timeout" and a.endswith("ms") else a for b, a in zip(("",) + args, args))
             r = self.once(steps, *longer, **kw)
-            if not patient or longer == args and scale > 1 or r.code != 3 or sum(c in self.ticks for c in r.calls) > len(steps):
+            if r.code != 3 or sum(c in self.ticks for c in r.calls) > len(steps):
                 break
         return r
 
@@ -281,7 +282,7 @@ def gh_expected_head():
     red, green = gh(pull(A, [run(conclusion="FAILURE")])), gh(pull(B, [run(id=2)]))
     GH.run([red, red, green], "--head", B, "--appear", "9s").expect(0, "ready", [], head=B, previous=None)
     GH.run([red], "--head", B).expect(1, "head_changed", [], previous=B, head=A)
-    GH.run([red], "--head", B, "--appear", "9s", "--timeout", "400ms").expect(3, "timeout", ["head_pending"])
+    GH.run([red], "--head", B, "--appear", "60s", "--timeout", "400ms").expect(3, "timeout", ["head_pending"])
     first = GH.run([red]).expect(1, "attention", ["check_failed"])
     GH.run([red, green], "--head", B, "--appear", "9s", "--since", first.cursor).expect(0, "ready", [], head=B)
     GH.run([red], "--head", B, cmd="status", fast=False).expect(3, "pending", ["head_pending"])
@@ -745,17 +746,17 @@ def late_comments_are_not_lost():
 @case
 def waiting_for_a_push_keeps_a_cursor():
     old = gh(pull(A, [run()]))
-    r = GH.run([old], "--head", B, "--appear", "9s", "--timeout", "400ms").expect(3, "timeout", ["head_pending"])
+    r = GH.run([old], "--head", B, "--appear", "60s", "--timeout", "400ms").expect(3, "timeout", ["head_pending"])
     assert r.cursor
     new = gh(pull(B, [run()], comments={"nodes": [post("c1", at="2026-01-02T03:30:00Z")]}))
     GH.run([new], "--since", r.cursor, "--head", B).expect(1, "attention", ["feedback"])
     GH.run([new], "--since", r.cursor).expect(1, "attention", ["feedback"])
-    again = GH.run([old], "--since", r.cursor, "--appear", "9s", "--timeout", "400ms").expect(3, "timeout", ["head_pending"])
+    again = GH.run([old], "--since", r.cursor, "--appear", "60s", "--timeout", "400ms").expect(3, "timeout", ["head_pending"])
     GH.run([old], "--since", again.cursor).expect(1, "head_changed", [], previous=B, head=A)
     GH.run([gh(pull(B, [run()]))], "--since", again.cursor).expect(0, "ready", [], head=B)
     held = [gh(pull(sha, [run()], reviewDecision="REVIEW_REQUIRED")) for sha in (A, B)]
     told = GH.run([held[0]]).expect(1, "attention", ["review_required"])
-    late = GH.run([held[0]], "--since", told.cursor, "--head", B, "--appear", "9s", "--timeout", "400ms").expect(3, "timeout", ["head_pending"])
+    late = GH.run([held[0]], "--since", told.cursor, "--head", B, "--appear", "60s", "--timeout", "400ms").expect(3, "timeout", ["head_pending"])
     GH.run([held[1]], "--since", late.cursor).expect(1, "attention", ["review_required"], head=B)
 
 
