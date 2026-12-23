@@ -47,21 +47,23 @@ git ship status    # look once
 `watch` finds the request for your branch. You can also give it the link to any
 pull request, merge request or commit.
 
-git-ship only reads. Pushing and merging stay with you, and `ready` is not
+git-ship never pushes, merges or comments. That stays with you, and `ready` is not
 permission to merge.
 
-## Give it to your agent
+## Teach your agent
 
 ```sh
-mkdir -p ~/.claude/skills/git-ship
-git ship skill > ~/.claude/skills/git-ship/SKILL.md
+git ship skill claude --install   # or codex, or opencode
 ```
 
-That's for Claude Code; other agents keep skills elsewhere. The agent then waits on
-one command instead of polling, and reads one JSON object when it returns. Comments
-arrive as links, never as text.
+Then ask it:
 
-## More
+> Ship this, and fix whatever comes up.
+
+The agent waits on one command instead of polling, and wakes with one JSON object
+that says what to do. Comments arrive as links, never as text.
+
+## Links
 
 - [Reference](docs/reference.md): several accounts, noisy bots, exit codes, what
   `ready` means and the limits
