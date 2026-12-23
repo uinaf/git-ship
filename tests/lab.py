@@ -128,7 +128,7 @@ class Lab:
         for scale in (1, 4, 16, 64) if patient and short else (1,):
             longer = tuple(f"{int(a[:-2]) * scale}ms" if b == "--timeout" and a.endswith("ms") else a for b, a in zip(("",) + args, args))
             r = self.once(steps, *longer, **kw)
-            settling = r.json and any(x["code"] == "settling" for x in r.json["reasons"])
+            settling = r.json and any(x["code"] == "settling" for x in r.json.get("reasons", []))
             if r.code != 3 or sum(c in self.ticks for c in r.calls) > len(steps) and not settling:
                 break
         return r
