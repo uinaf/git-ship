@@ -145,10 +145,37 @@ struct GhRule {
 struct GhClassicChecks { enforcement_level: str, checks: Vec<GhPinned> = [] }
 
 @derive(std.Json)
-struct GhProtection { required_status_checks: Option<GhClassicChecks> }
+struct GhProtection { enabled: Option<bool>, required_status_checks: Option<GhClassicChecks> }
 
 @derive(std.Json)
-struct GhBranch { protection: Option<GhProtection> }
+struct GhSha { sha: str }
+
+@derive(std.Json)
+struct GhBranch { commit: Option<GhSha>, protected: Option<bool>, protection: Option<GhProtection> }
+
+@derive(std.Json)
+struct GhSwitch { enabled: bool }
+
+@derive(std.Json)
+struct GhPresent {}
+
+@derive(std.Json)
+struct GhProtectionDetails {
+    required_pull_request_reviews: Option<GhPresent>
+    restrictions: Option<GhPresent>
+    lock_branch: Option<GhSwitch>
+    required_signatures: Option<GhSwitch>
+    required_linear_history: Option<GhSwitch>
+}
+
+@derive(std.Json)
+struct GhPermissions { push: bool }
+
+@derive(std.Json)
+struct GhParent { full_name: str }
+
+@derive(std.Json)
+struct GhProject { html_url: str, default_branch: str, archived: bool, permissions: Option<GhPermissions>, parent: Option<GhParent> }
 
 @derive(std.Json)
 struct GhRun {
@@ -159,6 +186,7 @@ struct GhRun {
     conclusion: Option<str>
     html_url: str
     workflow_id: u64
+    path: Option<str>
     head_branch: Option<str>
 }
 
@@ -259,9 +287,14 @@ priv fn pinned(id: Option<i64>) -> Option<u64> {
 }
 
 priv fn github_rules(t: Target, base: str) -> Vec<Rule> needs { Client } fails { ReadError } {
-    let rules: Vec<Rule> = []
     let branch = encoded(base)
-    for r in client_list<GhRule>("repos/${t.project}/rules/branches/$branch")? {
+    let active = client_list<GhRule>("repos/${t.project}/rules/branches/$branch")?
+    required_checks(active, client_get<GhBranch>("repos/${t.project}/branches/$branch")?)
+}
+
+priv fn required_checks(active: Vec<GhRule>, got: GhBranch) -> Vec<Rule> {
+    let rules: Vec<Rule> = []
+    for r in active {
         if r.kind != "required_status_checks" { continue }
         if r.parameters is .Some(p) {
             for need in p.required_status_checks {
@@ -269,7 +302,6 @@ priv fn github_rules(t: Target, base: str) -> Vec<Rule> needs { Client } fails {
             }
         }
     }
-    let got = client_get<GhBranch>("repos/${t.project}/branches/$branch")?
     if got.protection is .Some(protection) {
         if protection.required_status_checks is .Some(classic) {
             if classic.enforcement_level != "off" {
@@ -412,18 +444,23 @@ query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:Str
     fail .Fatal("the pull request has more checks or threads than git-ship reads")
 }
 
+/// GitHub attaches runs for issues, comments and Dependabot to the tip of the default branch too.
+priv fn from_landing(r: GhRun) -> bool {
+    match r.event {
+        "push" | "create" | "release" | "deployment" | "deployment_status" | "page_build" | "registry_package" | "workflow_run" | "merge_group" => true
+        "dynamic" => !(r.path.clone() ?? "").starts_with("dynamic/dependabot/")
+        _ => false
+    }
+}
+
 pub fn github_commit(t: Target, sha: str, branch: Option<str>) -> Snapshot needs { Client } fails { ReadError } {
     let landed = branch.is_some()
-    let query = """
-query($$owner:String!,$$repo:String!,$$sha:GitObjectID!,$$checks:String){viewer{__typename login} repository(owner:$$owner,name:$$repo){object(oid:$$sha){...on Commit{oid url statusCheckRollup{contexts(first:100,after:$$checks){@CONTEXTS}}}}}}
-"""
-    query = query.replace("@CONTEXTS", CONTEXTS).trim()
     let found: Vec<Latest> = []
     for page in 1..=PAGE_LIMIT {
         let runs = client_get<GhRuns>("repos/${t.project}/actions/runs?head_sha=$sha&per_page=$PAGE_SIZE&page=$page")?
         for r in runs.workflow_runs {
             if r.event == "schedule" { continue }
-            if landed && (r.event == "workflow_dispatch" || r.event == "pull_request" || r.event == "pull_request_target") { continue }
+            if landed && !from_landing(r) { continue }
             let check = Check { name: r.name.clone() ?? "workflow ${r.workflow_id}", sha: sha.clone(), state: github_state(r.status, r.conclusion), url: .Some(r.html_url.clone()) }
             let key = "${r.workflow_id}\n${r.event}\n${r.head_branch.clone() ?? ""}"
             keep_latest(mut found, Latest { key, id: r.id, check })
@@ -431,6 +468,19 @@ query($$owner:String!,$$repo:String!,$$sha:GitObjectID!,$$checks:String){viewer{
         if runs.workflow_runs.len() < PAGE_SIZE { break }
         if page == PAGE_LIMIT { fail .Fatal("the commit has more runs than git-ship reads") }
     }
+    let seen = commit_contexts(t, sha, mut found, .Some(landed))?
+    let snap = Snapshot { viewer: seen.viewer, url: seen.url, life: .Merged, head: sha.clone(), landed: .Some(sha.clone()) }
+    for f in found { snap.checks.push(f.check.clone()) }
+    snap
+}
+
+struct GhSeen { viewer: str, url: str }
+
+priv fn commit_contexts(t: Target, sha: str, mut found: Vec<Latest>, landed: Option<bool>) -> GhSeen needs { Client } fails { ReadError } {
+    let query = """
+query($$owner:String!,$$repo:String!,$$sha:GitObjectID!,$$checks:String){viewer{__typename login} repository(owner:$$owner,name:$$repo){object(oid:$$sha){...on Commit{oid url statusCheckRollup{contexts(first:100,after:$$checks){@CONTEXTS}}}}}}
+"""
+    query = query.replace("@CONTEXTS", CONTEXTS).trim()
     let after = ""
     for _page in 0..PAGE_LIMIT {
         let vars: Vec<str> = ["sha=$sha"]
@@ -441,19 +491,85 @@ query($$owner:String!,$$repo:String!,$$sha:GitObjectID!,$$checks:String){viewer{
         if commit.oid != sha { fail .Transient("the forge returned another commit") }
         let more = false
         if commit.status_check_rollup is .Some(rollup) {
-            add_contexts(mut found, rollup.contexts.nodes, sha, .Some(landed))
+            add_contexts(mut found, rollup.contexts.nodes, sha, landed)
             if rollup.contexts.page_info.end_cursor is .Some(cursor) { after = cursor.clone() }
             more = rollup.contexts.page_info.has_next_page
         }
-        if more { continue }
-        let snap = Snapshot { viewer: login(.Some(data.viewer.clone())), url: commit.url.clone() ?? "", life: .Merged, head: sha.clone(), landed: .Some(sha.clone()) }
-        for f in found { snap.checks.push(f.check.clone()) }
-        return snap
+        if !more { return GhSeen { viewer: login(.Some(data.viewer.clone())), url: commit.url.clone() ?? "" } }
     }
     fail .Fatal("the commit has more checks than git-ship reads")
+}
+
+pub fn github_evidence(t: Target, sha: str) -> Option<Vec<Check>> needs { Client } fails { ReadError } {
+    let found: Vec<Latest> = []
+    match (try commit_contexts(t, sha, mut found, .None)) {
+        .Ok(_) => .Some([f.check.clone() for f in found])
+        .Err(.Denied(_)) => .None
+        .Err(e) => fail e
+    }
+}
+
+priv fn rule_barriers(active: Vec<GhRule>, mut out: Landing) {
+    for r in active {
+        match r.kind {
+            "required_status_checks" | "deletion" | "non_fast_forward" | "creation" | "copilot_code_review" => {}
+            "required_signatures" => { out.signed = true }
+            "required_linear_history" => { out.linear = true }
+            "merge_queue" => { out.queue = true; out.retests = true }
+            "pull_request" => { out.barriers.push(reason("review_required", "changes need a pull request", .None)) }
+            "update" => { out.barriers.push(reason("push_restricted", "", .None)) }
+            other => { out.barriers.push(reason("rule_not_checked", other, .None)) }
+        }
+    }
+}
+
+priv fn on(s: Option<GhSwitch>) -> bool { match s { .Some(x) => x.enabled, .None => false } }
+
+priv fn classic_barriers(path: str, mut out: Landing) needs { Client } fails { ReadError } {
+    match (try client_get<GhProtectionDetails>("$path/protection")) {
+        .Ok(d) => {
+            if d.required_pull_request_reviews.is_some() { out.barriers.push(reason("review_required", "changes need a pull request", .None)) }
+            if d.restrictions.is_some() || on(d.lock_branch) { out.barriers.push(reason("push_restricted", "", .None)) }
+            if on(d.required_signatures) { out.signed = true }
+            if on(d.required_linear_history) { out.linear = true }
+        }
+        .Err(.Denied(_)) => { out.barriers.push(reason("protection_hidden", "the forge did not show how the branch is protected", .None)) }
+        .Err(e) => fail e
+    }
+}
+
+pub fn github_landing(t: Target, branch: Option<str>) -> Landing needs { Client } fails { ReadError } {
+    let repo = client_get<GhProject>("repos/${t.project}")?
+    let name: str = branch.clone() ?? repo.default_branch.clone()
+    let path = "repos/${t.project}/branches/${encoded(name)}"
+    let got = client_get<GhBranch>(path)?
+    let .Some(commit) = got.commit else { fail .Transient("the forge returned no commit for ${plain(name, 100)}") }
+    if !is_sha(commit.sha) { fail .Transient("the forge returned an unusable base SHA") }
+    let out = Landing { branch: name.clone(), tip: commit.sha.clone(), url: repo.html_url.clone(), archived: repo.archived }
+    if repo.permissions is .Some(p) { out.can_push = p.push }
+    if repo.parent is .Some(p) { out.parent = .Some(p.full_name.clone()) }
+    let ruled = false
+    match (try client_list<GhRule>("repos/${t.project}/rules/branches/${encoded(name)}")) {
+        .Ok(active) => {
+            ruled = !active.is_empty()
+            rule_barriers(active, mut out)
+            out.required = .Some(required_checks(active, got))
+        }
+        .Err(.Denied(_)) => { out.barriers.push(reason("rules_hidden", "the forge did not show the branch rules", .None)) }
+        .Err(e) => fail e
+    }
+    let classic: Option<bool> = if got.protection is .Some(p) { p.enabled } else { .None }
+    match (got.protected, classic) {
+        (.Some(false), _) => {}
+        (.Some(true), .Some(false)) if ruled => {}
+        _ => classic_barriers(path, mut out)?
+    }
+    out
 }
 
 pub layer Forge.GitHub(t: view Target): Forge needs { Client } {
     fn change(number: u64) -> Snapshot fails { ReadError } { github_pull(t, number)? }
     fn commit(sha: str, branch: Option<str>) -> Snapshot fails { ReadError } { github_commit(t, sha, branch)? }
+    fn landing(branch: Option<str>) -> Landing fails { ReadError } { github_landing(t, branch)? }
+    fn evidence(sha: str) -> Option<Vec<Check>> fails { ReadError } { github_evidence(t, sha)? }
 }

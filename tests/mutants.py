@@ -1,5 +1,5 @@
 """Break git-ship on purpose and require the tests to notice: tests/mutants.py"""
-import os, shutil, subprocess, sys, tempfile
+import concurrent.futures, os, shutil, subprocess, sys, tempfile, threading
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MUTANTS = [
@@ -15,10 +15,24 @@ MUTANTS = [
     ("keep foreign tokens", "process.blood", ".Some(name) => name != host, .None => host != \"gitlab.com\"", ".Some(_) => false, .None => false", "gl_self_hosted_tokens"),
     ("accept a foreign cursor", "cursor.blood", " || wire.target != t.key()", "", "cursors_are_scoped"),
     ("read one page", "client.blood", "if n < PAGE_SIZE { return all }", "if n < PAGE_SIZE || true { return all }", "gl_long_lists"),
+    ("count triage runs as landing runs", "github.blood", "if landed && !from_landing(r)", "if false", "gh_merge_follows_landed_commit"),
+    ("push past hidden protection", "github.blood", "        .Err(.Denied(_)) => { out.barriers.push(reason(\"protection_hidden\", \"the forge did not show how the branch is protected\", .None)) }", "        .Err(.Denied(_)) => {}", "plan_hidden_protection_never_allows_a_push"),
+    ("push past hidden rules", "github.blood", "        .Err(.Denied(_)) => { out.barriers.push(reason(\"rules_hidden\", \"the forge did not show the branch rules\", .None)) }", "        .Err(.Denied(_)) => { out.required = .Some([]) }", "plan_hidden_protection_never_allows_a_push"),
+    ("push through an unknown rule", "github.blood", "other => { out.barriers.push(reason(\"rule_not_checked\", other, .None)) }", "_ => {}", "plan_ignores_an_admin_bypass"),
+    ("push over a moved base", "plan.blood", "if !f.distance.fast_forward {", "if false {", "plan_moved_base"),
+    ("guess an ambiguous remote", "checkout.blood", "if !same && ", "if false && ", "plan_ambiguous_remote"),
+    ("reuse a check from another app", "plan.blood", ".Some(got) => got == want", ".Some(_) => true", "plan_verified_fast_forward"),
+    ("reuse a check because the files match", "plan.blood", "if result(rule, old.checks, old.sha) is .Some(c) {", "if result(rule, old.checks, old.sha) is .Some(c) {\n            out.action = .Reuse", "plan_same_files_are_not_proof"),
+    ("reuse a check the queue repeats", "plan.blood", "if f.landing.retests {", "if false {", "plan_queue_retests"),
+    ("ignore the GitLab push rule", "gitlab.blood", "if !granted {", "if false {", "plan_gitlab_routes"),
+    ("ignore hidden GitLab push rules", "gitlab.blood", "if !absent {", "if false {", "plan_gitlab_routes"),
     ("print escapes", "process.blood", "if c >= 32 && ", "if ", "text_output"),
 ]
-alive = []
-for name, file, old, new, want in MUTANTS:
+lab = threading.Lock()
+
+
+def survives(mutant):
+    name, file, old, new, want = mutant
     d = tempfile.mkdtemp(prefix="git-ship-mutant-")
     try:
         for part in ("src", "tests", "skills"):
@@ -28,16 +42,21 @@ for name, file, old, new, want in MUTANTS:
         path = f"{d}/src/{file}"
         text = open(path).read()
         if text.count(old) != 1:
-            sys.exit(f"{name}: found {text.count(old)} matches in {file}")
+            return f"found {text.count(old)} matches in {file}"
         open(path, "w").write(text.replace(old, new))
         built = subprocess.run(["blood", "build", "-o", "git-ship"], cwd=d, capture_output=True, text=True)
         if built.returncode:
-            sys.exit(f"{name}: does not build\n{built.stdout}{built.stderr}")
-        got = subprocess.run([sys.executable, "-I", "tests/lab.py", "git-ship", want], cwd=d, capture_output=True, text=True)
-        caught = f"FAIL {want}" in got.stdout
-        print("caught " if caught else "ALIVE  ", name, flush=True)
-        if not caught:
-            alive.append(name)
+            return f"does not build\n{built.stdout}{built.stderr}"
+        with lab:
+            got = subprocess.run([sys.executable, "-I", "tests/lab.py", "git-ship", want], cwd=d, capture_output=True, text=True)
+        return None if f"FAIL {want}" in got.stdout else "alive"
     finally:
         shutil.rmtree(d)
-sys.exit(bool(alive))
+
+
+bad = 0
+with concurrent.futures.ThreadPoolExecutor(4) as pool:
+    for mutant, why in zip(MUTANTS, pool.map(survives, MUTANTS)):
+        print("caught " if why is None else "ALIVE  ", mutant[0], why or "", flush=True)
+        bad += why is not None
+sys.exit(bool(bad))

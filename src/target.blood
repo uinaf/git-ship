@@ -43,7 +43,7 @@ pub fn is_sha(s: str) -> bool {
     true
 }
 
-priv fn is_word(s: str) -> bool {
+pub fn is_word(s: str) -> bool {
     if s.is_empty() || s == "." || s == ".." || s.byte(0) == '-' { return false }
     for i in 0..s.len() {
         let c = s.byte(i)

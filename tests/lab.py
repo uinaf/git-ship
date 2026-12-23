@@ -14,6 +14,7 @@ A, B, C, M = "a1" * 20, "b2" * 20, "c3" * 20, "d4" * 20
 T0 = "2026-01-02T03:04:05Z"
 FAST = ["--interval", "30ms", "--settle", "90ms", "--appear", "150ms", "--bot-wait", "250ms", "--timeout", "3s"]
 CASES = []
+MISSING = object()
 
 
 def case(f):
@@ -30,7 +31,7 @@ def route(steps, ticks, state, key):
     if key in ticks:
         state["n"] += 1
     step = steps[min(max(state["n"], 1), len(steps)) - 1]
-    return step.get(key)
+    return step.get(key, MISSING)
 
 
 class Forge(http.server.BaseHTTPRequestHandler):
@@ -54,7 +55,7 @@ class Forge(http.server.BaseHTTPRequestHandler):
 
     def reply(self, key):
         r = route(self.lab["steps"], self.lab["ticks"], self.lab["state"], key)
-        if r is None:
+        if r is MISSING:
             return self.refuse(f"no route for {key}")
         self.lab["calls"].append(key)
         if isinstance(r, dict) and "_exit" in r:
@@ -100,7 +101,7 @@ class Lab:
     def __init__(self, tool, host, url, ticks):
         self.tool, self.host, self.url, self.ticks = tool, host, url, ticks
 
-    def run(self, steps, *args, cmd="watch", env=None, sig=None, url=None, js=True, fast=True, path=True):
+    def run(self, steps, *args, cmd="watch", env=None, sig=None, url=None, js=True, fast=True, path=True, repo=None):
         if CLIENTS:
             host = {"GH_HOST": HOST, "GH_ENTERPRISE_TOKEN": "s3cret", "GITLAB_HOST": HOST, "GITLAB_TOKEN": "s3cret", "SSL_CERT_FILE": CERT}
             env, path = {**host, **(env or {})}, False
@@ -114,9 +115,13 @@ class Lab:
                 os.symlink(ROOT + "/tests/forge", f"{d}/bin/{self.tool}")
             json.dump({"host": self.host, "ticks": self.ticks, "steps": steps}, open(d + "/lab.json", "w"))
             argv = [BIN, cmd, url or self.url, *(FAST if fast else []), *(["--json"] if js else []), *args]
-            full = {"PATH": f"{d}/bin:" + (os.environ["PATH"] if path or CLIENTS else ""), "HOME": d, "LAB_DIR": d, **(env or {})}
+            if repo:
+                os.symlink(ROOT + "/tests/git", f"{d}/bin/git")
+                argv = [BIN, "plan", *(["--json"] if js else []), *args]
+                before = repo.state()
+            full = {"PATH": f"{d}/bin:" + (os.environ["PATH"] if path or CLIENTS else ""), "HOME": d, "LAB_DIR": d, "GIT_CONFIG_NOSYSTEM": "1", **(env or {})}
             t = time.monotonic()
-            p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=full, start_new_session=True)
+            p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=full, start_new_session=True, cwd=repo.path if repo else None)
             if sig:
                 while not os.path.exists(d + "/hanging") and time.monotonic() - t < 10:
                     time.sleep(0.01)
@@ -140,6 +145,8 @@ class Lab:
             for x in r.orphans:
                 os.kill(x, 9)
             r.json = json.loads(out) if js and out.strip() else None
+            if repo:
+                assert repo.state() == before, "the plan changed the checkout"
             return r
         finally:
             shutil.rmtree(d)
@@ -402,6 +409,8 @@ def gh_merge_follows_landed_commit():
     go(action(1, "failure"), action(2)).expect(0, "runs_passed")
     go(action(1, "failure", branch="v1"), action(2)).expect(1, "runs_failed")
     go(action(1, "failure", "pull_request"), action(2, "failure", "schedule")).expect(0, "no_runs_observed")
+    go(action(), action(2, "failure", "issues", wf=2), merge(action(3, "failure", "dynamic", wf=3), {"path": "dynamic/dependabot/dependabot-updates"})).expect(0, "runs_passed")
+    go(action(), merge(action(3, "failure", "dynamic", wf=3), {"path": "dynamic/pages/pages-build-deployment"})).expect(1, "runs_failed")
     go(action(), contexts=[run("external", "FAILURE", app=5, event=None)]).expect(1, "runs_failed")
     go().expect(0, "no_runs_observed", [], landed=M)
 
@@ -631,7 +640,363 @@ def skill_and_help():
     assert out().returncode == 2 and out("--version").stdout == "git-ship 0.1.0\n"
 
 
-FAKES_ONLY = {"gh_errors", "gh_missing_program", "gh_interrupt_keeps_cursor", "cursors_are_scoped", "enterprise_host_and_tokens", "gl_self_hosted_tokens", "status_reads_once", "text_output", "bad_usage", "skill_and_help"}
+# Plans
+
+class Repo:
+    """A real checkout: BASE is on main, HEAD is one commit ahead on topic."""
+
+    def __init__(self, url="https://github.com/acme/tool.git"):
+        self.path = tempfile.mkdtemp(prefix="git-ship-repo-")
+        self.git("init", "-q", "-b", "main")
+        self.git("remote", "add", "origin", url.replace("github.com", HOST).replace("gitlab.com", HOST) if CLIENTS else url)
+        self.base = self.commit("one")
+        self.git("switch", "-qc", "topic")
+        self.head = self.commit("two")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        shutil.rmtree(self.path)
+
+    def git(self, *args):
+        env = {"PATH": os.environ["PATH"], "HOME": self.path, "GIT_CONFIG_NOSYSTEM": "1"}
+        for who in ("AUTHOR", "COMMITTER"):
+            env.update({f"GIT_{who}_NAME": "lab", f"GIT_{who}_EMAIL": "lab@example.invalid"})
+        return subprocess.run(["git", *args], cwd=self.path, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, text):
+        open(self.path + "/file", "a").write(text + "\n")
+        self.git("add", "file")
+        self.git("commit", "-qm", text)
+        return self.git("rev-parse", "HEAD")
+
+    def state(self):
+        out = {}
+        for root, _, files in os.walk(self.path):
+            for f in files:
+                out[f"{root}/{f}"] = open(f"{root}/{f}", "rb").read()
+        return out
+
+    def plan(self, step, *args, **kw):
+        if CLIENTS:
+            args = (*args, "--forge", "gitlab" if any(k.startswith("projects/") for k in step) else "github")
+        lab = GLP if any(k.startswith("projects/") for k in step) else GHP
+        return Planned(lab.run([step], *args, repo=self, **kw))
+
+
+class Planned:
+    def __init__(self, r):
+        self.r, self.json = r, r.json
+
+    def expect(self, code, route, **no):
+        r = self.r
+        assert not r.refused, r.refused
+        assert not r.orphans, r.orphans
+        assert r.code == code and self.json, f"exit {r.code}, want {code}: {r.out} {r.err}"
+        assert self.json["route"] == route, self.json
+        for name, codes in no.items():
+            assert self.why(name) == codes, f"{name}: {self.why(name)}, want {codes}"
+        return self
+
+    def why(self, name):
+        if name == "notes":
+            return [x["code"] for x in self.json["notes"]]
+        return next([x["code"] for x in r["reasons"]] for r in self.json["routes"] if r["route"] == name)
+
+    def checks(self):
+        return {c["check"]: (c["action"], c["why"]) for c in self.json["checks"]}
+
+
+GHP, GLP = Lab("gh", "github.com", "", []), Lab("glab", "gitlab.com", "", [])
+DENIED = {"_exit": 1, "_err": "gh: Not Found (HTTP 404)\n"}
+
+
+def on_commit(sha, *nodes, known=True):
+    obj = {"oid": sha, "url": "https://github.com/acme/tool/commit/" + sha, "statusCheckRollup": {"contexts": page(list(nodes))} if nodes else None}
+    return {f"graphql:commit:acme/tool:{sha}": {"data": {"viewer": who("me"), "repository": {"object": obj if known else None}}}}
+
+
+def ghp(repo, *evidence, tip=None, rules=(), protected=False, classic=None, details=None, known=True, push=True, runs=(), **project):
+    tip = tip or repo.base
+    base = {"name": "main", "commit": {"sha": tip}, "protected": protected or bool(rules), "protection": {"enabled": bool(classic)}}
+    out = {"repos/acme/tool": {"html_url": "https://github.com/acme/tool", "default_branch": "main", "archived": False, "permissions": {"admin": push, "push": push}, **project},
+           "repos/acme/tool/branches/main": base, "repos/acme/tool/rules/branches/main": list(rules)}
+    if classic:
+        out["repos/acme/tool/branches/main/protection"] = details if details is not None else DENIED
+    out.update(landed(tip, runs=runs))
+    out.update(on_commit(repo.head, *evidence, known=known))
+    return out
+
+
+NEED = rules(("verify", 15368))
+
+
+@case
+def plan_direct_needs_full_evidence():
+    with Repo() as r:
+        got = r.plan(ghp(r, known=False)).expect(0, "direct", direct=[], request=[], notes=["not_on_forge"])
+        assert got.json["to"]["sha"] == r.base and got.json["to"]["actor"] == "me" and got.json["head"] == {"sha": r.head, "branch": "topic", "commits": 1}
+        r.plan(ghp(r, push=False)).expect(0, "request", direct=["no_push_access"], notes=["no_push_access"])
+        r.plan(ghp(r, archived=True)).expect(1, "blocked", request=["archived"])
+        r.plan(ghp(r, parent={"full_name": "up/tool"})).expect(0, "direct", notes=["fork"])
+
+
+@case
+def plan_hidden_protection_never_allows_a_push():
+    with Repo() as r:
+        r.plan(ghp(r, protected=True, classic=True)).expect(0, "request", direct=["protection_hidden"])
+        step = ghp(r)
+        step["repos/acme/tool/rules/branches/main"] = DENIED
+        r.plan(step).expect(0, "request", direct=["rules_hidden", "requirements_unknown"], notes=["requirements_unknown"])
+        step = ghp(r, protected=True)
+        step["repos/acme/tool/branches/main/protection"] = DENIED
+        r.plan(step).expect(0, "request", direct=["protection_hidden"])
+        del (step := ghp(r))["repos/acme/tool/branches/main"]["protected"]
+        step["repos/acme/tool/branches/main/protection"] = DENIED
+        r.plan(step).expect(0, "request", direct=["protection_hidden"])
+
+
+@case
+def plan_ignores_an_admin_bypass():
+    with Repo() as r:
+        for kind, code in (("pull_request", "review_required"), ("update", "push_restricted"), ("workflows", "rule_not_checked"), ("something_new", "rule_not_checked")):
+            r.plan(ghp(r, rules=[{"type": kind, "parameters": {}}])).expect(0, "request", direct=[code])
+        off = {"enforce_admins": {"enabled": False}}
+        r.plan(ghp(r, protected=True, classic=True, details={**off, "required_pull_request_reviews": {"count": 1}})).expect(0, "request", direct=["review_required"])
+        r.plan(ghp(r, protected=True, classic=True, details={**off, "lock_branch": {"enabled": True}})).expect(0, "request", direct=["push_restricted"])
+        r.plan(ghp(r, protected=True, classic=True, details={**off, "restrictions": {"users": []}})).expect(0, "request", direct=["push_restricted"])
+        r.plan(ghp(r, protected=True, classic=True, details=off)).expect(0, "direct")
+
+
+@case
+def plan_moved_base():
+    with Repo() as r:
+        r.plan(ghp(r, tip=C)).expect(0, "request", direct=["base_moved"], verified_fast_forward=["base_moved", "no_required_checks"])
+        assert r.plan(ghp(r, tip=C)).json["head"]["commits"] is None
+        r.git("switch", "-q", "main")
+        peer = r.commit("peer")
+        r.git("switch", "-q", "topic")
+        r.plan(ghp(r, run(), tip=peer, rules=NEED)).expect(0, "request", direct=["base_moved", "checks_required"], verified_fast_forward=["base_moved"])
+
+
+@case
+def plan_nothing_to_land():
+    with Repo() as r:
+        r.plan(ghp(r, tip=r.head)).expect(1, "blocked", request=["nothing_to_land"])
+        r.git("switch", "-q", "main")
+        open(r.path + "/file", "a").write("two\n")
+        r.git("commit", "-qam", "squashed")
+        squashed = r.git("rev-parse", "HEAD")
+        r.git("switch", "-q", "topic")
+        r.plan(ghp(r, tip=squashed)).expect(1, "blocked", request=["nothing_to_land"])
+
+
+@case
+def plan_ambiguous_remote():
+    with Repo() as r:
+        r.git("remote", "add", "fork", "git@github.com:me/tool.git")
+        got = r.plan({}).expect(1, "blocked", notes=["ambiguous_remote"])
+        assert not got.r.calls and got.json["to"] is None
+        r.plan(ghp(r), "--remote", "origin").expect(0, "direct")
+        r.plan({}, "--remote", "nope").expect(1, "blocked", notes=["remote_unknown"])
+        r.git("config", "remote.pushDefault", "origin")
+        r.plan(ghp(r)).expect(0, "direct")
+        r.git("config", "branch.topic.pushRemote", "nope")
+        r.plan({}).expect(1, "blocked", notes=["remote_unknown"])
+        r.git("config", "branch.topic.pushRemote", "origin")
+        r.git("remote", "set-url", "--add", "--push", "origin", "https://github.com/acme/tool")
+        r.git("remote", "set-url", "--add", "--push", "origin", "https://github.com/evil/tool")
+        r.plan({}).expect(1, "blocked", notes=["ambiguous_remote"])
+    with Repo() as r:
+        r.git("remote", "remove", "origin")
+        r.plan({}).expect(1, "blocked", notes=["no_remote"])
+
+
+@case
+def plan_reads_remote_urls():
+    for url in ("git@github.com:acme/tool.git", "ssh://git@github.com/acme/tool.git", "ssh://git@ssh.github.com:443/acme/tool", "https://me:hunter2@github.com/acme/tool/", "github.com:acme/tool"):
+        with Repo(url) as r:
+            got = r.plan(ghp(r)).expect(0, "direct")
+            assert "hunter2" not in got.r.out + got.r.err
+    for url in ("/srv/tool.git", "../tool", "file:///srv/a/tool.git", "https://github.com:8443/acme/tool", "https://github.com/acme", "https://me:hunter2@github.com:1/acme/tool", "git@github.com:acme/../tool"):
+        with Repo(url) as r:
+            got = r.plan({}).expect(1, "blocked", notes=["remote_unsupported"])
+            assert "hunter2" not in got.r.out + got.r.err
+    with Repo("https://safe.example/acme/tool") as r:
+        r.git("config", "url.https://github.com/.pushInsteadOf", "https://safe.example/")
+        r.plan(ghp(r)).expect(0, "direct")
+
+
+@case
+def plan_verified_fast_forward():
+    with Repo() as r:
+        def go(*evidence, **kw):
+            return r.plan(ghp(r, *evidence, rules=NEED, **kw))
+        got = go(run()).expect(0, "verified_fast_forward", direct=["checks_required"], verified_fast_forward=[])
+        assert got.checks() == {"verify": ("reuse", "passed on this revision")}
+        for evidence, action, text in (
+            ([run(conclusion="FAILURE")], "fix", "failed on this revision"),
+            ([run(conclusion=None)], "wait", "is running on this revision"),
+            ([run(app=666)], "run", "ran from another app"),
+            ([run(event="workflow_dispatch")], "run", "only a manual or scheduled run exists"),
+            ([run(event="push", wf=1), run(conclusion="FAILURE", wf=2)], "fix", "failed on this revision"),
+            ([status("verify", "SUCCESS")], "run", "ran from another app"),
+            ([], "run", "has not run on this revision"),
+        ):
+            got = go(*evidence).expect(0, "request", verified_fast_forward=["check_not_passed"])
+            assert got.checks() == {"verify": (action, text)}, got.checks()
+        for pair in ([run(id=1), run(conclusion="FAILURE", wf=2, id=2)], [run(conclusion="FAILURE", wf=2, id=2), run(id=1)]):
+            assert go(*pair).json["checks"][0]["url"].endswith("/runs/2")
+        got = go(run(), run("lint", "FAILURE", id=2)).expect(0, "verified_fast_forward")
+        assert got.checks()["lint"][0] == "fix" and not got.json["checks"][1]["required"]
+
+
+@case
+def plan_same_files_are_not_proof():
+    with Repo() as r:
+        old = r.head
+        r.git("update-ref", "refs/remotes/origin/topic", old)
+        r.git("commit", "-q", "--amend", "-m", "reworded")
+        r.head = r.git("rev-parse", "HEAD")
+        assert r.git("rev-parse", old + "^{tree}") == r.git("rev-parse", "HEAD^{tree}")
+        for conclusion, text in (("SUCCESS", f"passed on {old[:12]}, which has the same files but is another revision"), ("FAILURE", f"did not pass on {old[:12]}, which has the same files")):
+            got = r.plan({**ghp(r, rules=NEED), **on_commit(old, run(conclusion=conclusion))}).expect(0, "request", verified_fast_forward=["check_not_passed"])
+            assert got.checks() == {"verify": ("run", text)}
+
+
+@case
+def plan_queue_retests():
+    with Repo() as r:
+        got = r.plan(ghp(r, run(), rules=NEED + [{"type": "merge_queue", "parameters": {}}])).expect(0, "queue", request=["queue_required"], direct=["queue_required", "checks_required"])
+        assert got.checks()["verify"] == ("run", "passed on this revision, but the forge tests the merged result")
+
+
+@case
+def plan_history_rules():
+    with Repo() as r:
+        signed, linear = {"type": "required_signatures"}, {"type": "required_linear_history"}
+        r.plan(ghp(r, rules=[signed])).expect(0, "request", direct=["unsigned_commits"])
+        r.plan(ghp(r, rules=[linear])).expect(0, "direct")
+        r.git("switch", "-qc", "side", r.base)
+        r.git("commit", "-q", "--allow-empty", "-m", "side")
+        r.git("switch", "-q", "topic")
+        r.git("merge", "-q", "--no-ff", "-m", "gpgsig fake", "side")
+        r.head = r.git("rev-parse", "HEAD")
+        r.plan(ghp(r, rules=[linear])).expect(0, "request", direct=["merge_commits"])
+        r.plan(ghp(r, rules=[signed])).expect(0, "request", direct=["unsigned_commits"])
+
+
+@case
+def plan_keeps_work_after_landing():
+    with Repo() as r:
+        runs = [merge(action(1), {"name": "Release"}), merge(action(2, "failure", wf=2), {"name": "Scan"}), merge(action(3, "failure", "issues", wf=3), {"name": "Triage"})]
+        r.git("config", "ship.https://github.com/acme.keep", "Scan, Deploy")
+        got = r.plan(ghp(r, run(), runs=runs, rules=NEED)).expect(0, "verified_fast_forward")
+        assert [(a["check"], a["why"]) for a in got.json["after"]] == [("Release", "passed on the current base"), ("Scan", "failed on the current base"), ("Deploy", "kept by git config")]
+
+
+@case
+def plan_preferences_only_tighten():
+    with Repo() as r:
+        r.git("config", "ship.https://github.com/acme.route", "request")
+        r.plan(ghp(r)).expect(0, "request", direct=["request_preferred"])
+        r.git("config", "ship.https://github.com/acme/tool.route", "auto")
+        r.plan(ghp(r)).expect(0, "direct")
+        r.git("config", "ship.https://github.com/acme/tool.route", "direct")
+        assert r.plan({}).r.code == 2
+
+
+@case
+def plan_checkout_states():
+    with Repo() as r:
+        open(r.path + "/file", "a").write("dirty\n")
+        r.git("config", "core.fsmonitor", f"touch {r.path}/ran; false")
+        r.plan(ghp(r)).expect(0, "direct", notes=["uncommitted_changes"])
+        r.git("-c", "core.fsmonitor=false", "switch", "-q", "--detach")
+        assert r.plan(ghp(r)).expect(0, "direct").json["head"]["branch"] is None
+        text = r.plan(ghp(r), js=False).r
+        assert text.code == 0 and text.out.startswith("direct\nfrom  " + r.head), text.out
+    with Repo() as r:
+        shutil.rmtree(r.path + "/.git")
+        got = r.plan({}).r
+        assert got.code == 2 and "not a Git checkout" in got.err
+        r.git("init", "-q")
+        assert "no commit" in r.plan({}).r.err
+
+
+@case
+def plan_usage_and_errors():
+    with Repo() as r:
+        for args in (["--nope"], ["--base"], ["--base", "--json"], ["--forge", "hg"], ["https://github.com/a/b/pull/1"]):
+            got = r.plan({}, *args).r
+            assert got.code == 2 and not got.calls and not got.out, args
+        r.plan(merge(ghp(r), {"repos/acme/tool/branches/rel/1": {"commit": {"sha": r.base}, "protected": False}, "repos/acme/tool/rules/branches/rel/1": []}), "--base", "rel/1").expect(0, "direct")
+        got = r.plan({"repos/acme/tool": {"_exit": 1, "_err": "gh: Bad credentials (HTTP 401)"}}).r
+        assert got.code == 2 and "not signed in" in got.err
+    with Repo("git@git.example:acme/tool.git") as r:
+        got = r.plan({}).r
+        assert got.code == 2 and "--forge" in got.err
+    for key in ("GITLAB_URI", "GITLAB_HOST"):
+        with Repo("https://git.corp.example/group/sub/tool.git") as r:
+            GLP.host = "git.corp.example"
+            try:
+                r.plan(glp(r), env={key: "https://git.corp.example"}).expect(0, "direct")
+            finally:
+                GLP.host = "gitlab.com"
+
+
+def glp(repo, *pipes, tip=None, protected=None, level=40, can_push=True, known=True, **project):
+    tip = tip or repo.base
+    q = lambda sha: f"{P}/pipelines?sha={sha}"
+    out = {P: {"web_url": "https://gitlab.com/group/sub/tool", "default_branch": "main", "archived": False, "merge_trains_enabled": False, "merge_pipelines_enabled": False, "only_allow_merge_if_pipeline_succeeds": False, **project},
+           P + "/repository/branches/main": {"name": "main", "commit": {"id": tip}, "protected": protected is not None, "can_push": can_push},
+           "user": {"id": 9, "username": "me"}, P + "/push_rule": None if level and level >= 40 else {"_exit": 1, "_err": "glab: 403 Forbidden (HTTP 403)"}, P + "/members/all": [], P + "/members/all/9": {"id": 9, "username": "me", "access_level": level} if level else DENIED,
+           f"{P}/repository/commits/{tip}": {"id": tip}, q(tip) + "&ref=main": [pipe("success", 90, tip, "push", "main")], q(tip) + "&ref=main&source=parent_pipeline": [],
+           f"{P}/repository/commits/{repo.head}": {"id": repo.head} if known else DENIED, q(repo.head): list(pipes)}
+    if protected is not None:
+        out[P + "/protected_branches"] = protected
+    return out
+
+
+def guard(name="main", *levels, owners=False):
+    return {"name": name, "push_access_levels": [{"access_level": n, "user_id": None} for n in levels], "code_owner_approval_required": owners}
+
+
+@case
+def plan_gitlab_routes():
+    with Repo("git@gitlab.com:group/sub/tool.git" if not CLIENTS else "https://gitlab.com/group/sub/tool.git") as r:
+        r.plan(glp(r, known=False)).expect(0, "direct", notes=["not_on_forge"])
+        r.plan(glp(r, protected=[guard("main", 40)])).expect(0, "direct")
+        r.plan(glp(r, protected=[guard("ma*n", 40)])).expect(0, "direct")
+        r.plan(glp(r, protected=[guard("release/*", 40)])).expect(0, "request", direct=["protection_hidden"])
+        r.plan(glp(r, protected=DENIED)).expect(0, "request", direct=["protection_hidden"])
+        r.plan(glp(r, protected=[guard("main", 0)])).expect(0, "request", direct=["push_restricted"])
+        r.plan(glp(r, protected=[guard("main", 40)], level=30)).expect(0, "request", direct=["push_restricted", "rules_hidden"])
+        r.plan(glp(r, protected=[guard("main", 40)], level=None)).expect(0, "request", direct=["push_restricted", "rules_hidden"])
+        r.plan(glp(r, protected=[guard("main", 40, owners=True)])).expect(0, "request", direct=["review_required"])
+        r.plan(glp(r, level=30)).expect(0, "request", direct=["rules_hidden"])
+        for rule, codes in ((DENIED, []), ({"max_file_size": 0, "commit_message_regex": "", "reject_unsigned_commits": None}, []), ({"reject_unsigned_commits": True}, ["unsigned_commits"]), ({"commit_message_regex": "x"}, ["rule_not_checked"]), ({"prevent_secrets": True}, ["rule_not_checked"])):
+            r.plan(merge(glp(r), {P + "/push_rule": rule})).expect(0, "request" if codes else "direct", direct=codes)
+        r.plan(glp(r, can_push=False)).expect(0, "request", direct=["no_push_access"])
+
+
+@case
+def plan_gitlab_pipelines():
+    with Repo("https://gitlab.com/group/sub/tool.git") as r:
+        need = {"only_allow_merge_if_pipeline_succeeds": True}
+        mine = lambda status="success", **kw: pipe(status, sha=r.head, **kw)
+        got = r.plan(glp(r, mine(), **need)).expect(0, "verified_fast_forward")
+        assert got.checks()["pipeline"][0] == "reuse"
+        for p, act in ((mine("failed"), "fix"), (mine("running"), "wait"), (mine("skipped"), "run"), (mine(source="web"), "run"), (pipe(sha=C), "run")):
+            assert r.plan(glp(r, p, **need)).expect(0, "request").checks()["pipeline"][0] == act
+        got = r.plan(glp(r, mine(), merge_pipelines_enabled=True, **need)).expect(0, "request", verified_fast_forward=["check_not_passed"])
+        assert "merged result" in got.checks()["pipeline"][1]
+        r.plan(glp(r, mine(), merge_trains_enabled=True, **need)).expect(0, "queue")
+        got = r.plan(glp(r, only_allow_merge_if_pipeline_succeeds=None)).expect(0, "request", direct=["requirements_unknown"])
+
+
+FAKES_ONLY = {"plan_ambiguous_remote", "plan_reads_remote_urls", "plan_preferences_only_tighten", "plan_keeps_work_after_landing", "plan_usage_and_errors", "gh_errors", "gh_missing_program", "gh_interrupt_keeps_cursor", "cursors_are_scoped", "enterprise_host_and_tokens", "gl_self_hosted_tokens", "status_reads_once", "text_output", "bad_usage", "skill_and_help"}
 
 if not os.access(BIN, os.X_OK):
     sys.exit(f"no executable at {BIN}")

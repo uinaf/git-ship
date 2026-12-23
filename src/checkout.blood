@@ -1,0 +1,227 @@
+namespace gitship
+
+/// Local, offline questions to the Git checkout in the current directory.
+pub service Git {
+    fn ask(args: Vec<str>) -> str fails { CallError }
+}
+
+pub layer Git.Cli(env: view Vec<str>, deadline: u64, w: view std.sys.SignalWatcher): Git needs { std.sys.Process, std.sys.Clock, std.sys.Signals } {
+    fn ask(args: Vec<str>) -> str fails { CallError } {
+        let all: Vec<str> = ["-c", "core.fsmonitor=false", "-c", "log.showSignature=false"]
+        for a in args { all.push(a.clone()) }
+        let out = call("git", all, env, deadline, w)?
+        std.text.from_utf8_lossy(out.view_of()).trim().clone()
+    }
+}
+
+pub fn git_env(entries: Vec<(str, str)>) -> Vec<str> {
+    let out: Vec<str> = ["GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_PAGER=cat", "LC_ALL=C"]
+    for (key, value) in entries {
+        let drop = key.starts_with("GIT_TRACE") || key == "GIT_TERMINAL_PROMPT" || key == "GIT_OPTIONAL_LOCKS" || key == "GIT_NO_LAZY_FETCH" || key == "GIT_PAGER" || key == "LC_ALL"
+        if !drop { out.push("$key=$value") }
+    }
+    out
+}
+
+priv fn broken(e: CallError) -> Stopped {
+    match e {
+        .Start(_) => Stopped { why: "cannot run git; install it" }
+        .Cancelled => Stopped { why: "interrupted", code: 130 }
+        .TimedOut => Stopped { why: "git did not answer in time" }
+        .Read | .TooLarge => Stopped { why: "cannot read the answer from git" }
+        .Exit { message, .. } => Stopped { why: message.clone() }
+    }
+}
+
+priv fn git(args: Vec<str>) -> str needs { Git } fails { Stopped } {
+    Git.ask(args) catch { e => fail broken(e) }
+}
+
+priv fn git_maybe(args: Vec<str>) -> Option<str> needs { Git } fails { Stopped } {
+    let result = try Git.ask(args)
+    match move result {
+        .Ok(text) => .Some(text.clone())
+        .Err(.Exit { .. }) => .None
+        .Err(e) => fail broken(e)
+    }
+}
+
+pub struct Remote { name: str, urls: Vec<str> }
+
+pub struct Checkout {
+    pub head: str
+    pub tree: str
+    pub branch: Option<str>
+    pub dirty: bool
+    pub remotes: Vec<Remote>
+    pub configured: Option<str>
+}
+
+priv fn setting(key: str) -> Option<str> needs { Git } fails { Stopped } {
+    let got = git_maybe(["config", "--get", key.clone()])?
+    match got { .Some(text) => if text.is_empty() || text == "." { .None } else { .Some(text) }, .None => .None }
+}
+
+priv fn push_remote(branch: Option<str>) -> Option<str> needs { Git } fails { Stopped } {
+    if branch is .Some(b) { if setting("branch.$b.pushRemote")? is .Some(name) { return .Some(name) } }
+    if setting("remote.pushDefault")? is .Some(name) { return .Some(name) }
+    if branch is .Some(b) { return setting("branch.$b.remote")? }
+    .None
+}
+
+pub fn read_checkout() -> Checkout needs { Git } fails { Stopped } {
+    if git_maybe(["rev-parse", "--git-dir"])? is .None { fail Stopped { why: "this is not a Git checkout" } }
+    let .Some(head) = git_maybe(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])? else { fail Stopped { why: "this branch has no commit yet" } }
+    let remotes: Vec<Remote> = []
+    for name in git(["remote"])?.lines() {
+        let urls = git_maybe(["remote", "get-url", "--push", "--all", name.clone()])? ?? ""
+        remotes.push(Remote { name: name.clone(), urls: [u.clone() for u in urls.lines()] })
+    }
+    let branch = git_maybe(["symbolic-ref", "--quiet", "--short", "HEAD"])?
+    Checkout {
+        head
+        tree: git(["rev-parse", "HEAD^{tree}"])?
+        dirty: !git(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"])?.is_empty()
+        remotes
+        configured: push_remote(branch)?
+        branch
+    }
+}
+
+priv fn index(text: str, part: str) -> Option<u64> {
+    match (try text.find(part)) { .Ok(at) => .Some(at), .Err(_) => .None }
+}
+
+pub struct RemotePlace { host: str, project: str }
+
+/// The host and project a push URL names, or nothing when it is a local path or an unusable URL.
+pub fn parse_remote(url: str) -> Option<RemotePlace> {
+    let web = url.starts_with("https://") || url.starts_with("http://")
+    let rest: str = ""
+    let cut = "/"
+    if index(url, "://") is .Some(at) {
+        if !web && !url.starts_with("ssh://") && !url.starts_with("git+ssh://") { return .None }
+        rest = url[at + 3..url.len()].clone()
+    } else {
+        rest = url.clone()
+        cut = ":"
+    }
+    let .Some(end) = index(rest, cut) else { return .None }
+    let host: str = rest[0..end].clone()
+    let path: str = rest[end + 1..rest.len()].clone()
+    if host.contains("/") { return .None }
+    let login = host.split("@")
+    host = login[login.len() - 1].ascii_lower_str()
+    if index(host, ":") is .Some(at) {
+        if web { return .None }
+        host = host[0..at].clone()
+    }
+    match host { "www.github.com" | "ssh.github.com" => { host = "github.com" }, "altssh.gitlab.com" => { host = "gitlab.com" }, _ => {} }
+    let names = [p.clone() for p in path.split("/") if !p.is_empty()]
+    if names.len() < 2 || !is_word(host) { return .None }
+    let last = names.len() - 1
+    if names[last].ends_with(".git") { names[last] = names[last][0..names[last].len() - 4].clone() }
+    for n in names { if !is_word(n) { return .None } }
+    .Some(RemotePlace { host, project: std.text.join(names, "/") })
+}
+
+pub struct Destination { remote: str, host: str, project: str }
+
+pub enum Chosen {
+    Found { to: Destination }
+    Unclear { why: Reason }
+}
+
+priv fn destination(r: Remote) -> Chosen {
+    let found: Option<Destination> = .None
+    for url in r.urls {
+        let .Some(p) = parse_remote(url) else { return .Unclear(reason("remote_unsupported", "${r.name} does not name a forge project", .None)) }
+        if found is .Some(before) {
+            if before.host != p.host || before.project != p.project { return .Unclear(reason("ambiguous_remote", "${r.name} pushes to more than one project", .None)) }
+        }
+        found = .Some(Destination { remote: r.name.clone(), host: p.host, project: p.project })
+    }
+    match move found { .Some(to) => .Found(to), .None => .Unclear(reason("remote_unsupported", "${r.name} has no push URL", .None)) }
+}
+
+pub fn choose_remote(c: Checkout, asked: Option<str>) -> Chosen {
+    let want: Option<str> = if asked.is_some() { asked.clone() } else { c.configured.clone() }
+    if want is .Some(name) {
+        for r in c.remotes { if r.name == name { return destination(r) } }
+        return .Unclear(reason("remote_unknown", name, .None))
+    }
+    if c.remotes.is_empty() { return .Unclear(reason("no_remote", "", .None)) }
+    let first = destination(c.remotes[0])
+    for r in c.remotes {
+        let same = match (first, destination(r)) { (.Found(a), .Found(b)) => a.host == b.host && a.project == b.project, _ => false }
+        if !same && c.remotes.len() > 1 { return .Unclear(reason("ambiguous_remote", "several remotes and none is configured for pushing; choose one with --remote", .None)) }
+    }
+    first
+}
+
+pub struct Distance {
+    pub base_known: bool = false
+    pub fast_forward: bool = false
+    pub landed: bool = false
+    pub commits: u64 = 0
+    pub merges: bool = false
+    pub unsigned: bool = false
+}
+
+priv fn count(args: Vec<str>) -> u64 needs { Git } fails { Stopped } {
+    let text = git(args)?
+    std.num.parse_u64(text) catch { _ => fail Stopped { why: "git returned an unreadable count" } }
+}
+
+pub fn measure(c: Checkout, tip: str) -> Distance needs { Git } fails { Stopped } {
+    if git_maybe(["cat-file", "-e", "$tip^{commit}"])? is .None { return Distance {} }
+    let range = "$tip..${c.head}"
+    let signed: u64 = 0
+    let all: u64 = 0
+    for line in git(["log", "--no-color", "--format=raw", range.clone()])?.lines() {
+        if line.starts_with("commit ") { all += 1 }
+        if line.starts_with("gpgsig") { signed += 1 }
+    }
+    Distance {
+        base_known: true
+        fast_forward: git_maybe(["merge-base", "--is-ancestor", tip.clone(), c.head.clone()])?.is_some()
+        landed: c.head == tip || git_maybe(["merge-base", "--is-ancestor", c.head.clone(), tip.clone()])?.is_some() || git(["rev-parse", "$tip^{tree}"])? == c.tree
+        commits: count(["rev-list", "--count", range.clone()])?
+        merges: count(["rev-list", "--count", "--merges", range])? > 0
+        unsigned: signed < all
+    }
+}
+
+/// The last pushed revision of this branch when it has the same files as HEAD but is another commit.
+pub fn same_files_before(c: Checkout, remote: str) -> Option<str> needs { Git } fails { Stopped } {
+    let .Some(branch) = c.branch else { return .None }
+    let .Some(sha) = git_maybe(["rev-parse", "--verify", "--quiet", "refs/remotes/$remote/$branch^{commit}"])? else { return .None }
+    if sha == c.head || git(["rev-parse", "$sha^{tree}"])? != c.tree { return .None }
+    .Some(sha)
+}
+
+pub struct Prefs {
+    pub request_only: bool = false
+    pub keep: Vec<str> = []
+    pub forge: Option<str> = .None
+}
+
+/// Optional preferences from git config, such as `git config --global ship.https://github.com/acme.route request`.
+pub fn read_prefs(host: str, project: str) -> Prefs needs { Git } fails { Stopped } {
+    let out = Prefs {}
+    let text = git_maybe(["config", "--get-urlmatch", "ship", "https://$host/$project"])? ?? ""
+    for line in text.lines() {
+        let at = line.find(" ") ?? line.len()
+        let value: str = if at < line.len() { line[at + 1..line.len()].trim().clone() } else { "" }
+        match line[0..at] {
+            "ship.route" => {
+                if value != "request" && value != "auto" { fail Stopped { why: "git config ship.route must be auto or request" } }
+                out.request_only = value == "request"
+            }
+            "ship.keep" => { out.keep = [k.trim().clone() for k in value.split(",") if !k.trim().is_empty()] }
+            "ship.forge" => { out.forge = .Some(value) }
+            _ => {}
+        }
+    }
+    out
+}

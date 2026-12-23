@@ -1,7 +1,7 @@
 namespace gitship
 
 @derive(std.Json)
-struct GlUser { username: str, bot: Option<bool> }
+struct GlUser { id: Option<u64>, username: str, bot: Option<bool> }
 
 @derive(std.Json)
 struct GlMember { id: u64, username: str, access_level: u64 }
@@ -53,6 +53,47 @@ struct GlNote {
 
 @derive(std.Json)
 struct GlDiscussion { notes: Vec<GlNote> }
+
+@derive(std.Json)
+struct GlOrigin { path_with_namespace: str }
+
+@derive(std.Json)
+struct GlProject {
+    web_url: str
+    default_branch: Option<str>
+    archived: Option<bool>
+    merge_trains_enabled: Option<bool>
+    merge_pipelines_enabled: Option<bool>
+    only_allow_merge_if_pipeline_succeeds: Option<bool>
+    forked_from_project: Option<GlOrigin>
+}
+
+@derive(std.Json)
+struct GlBranch { commit: GlCommit, protected: bool, can_push: Option<bool> }
+
+@derive(std.Json)
+struct GlAccess { access_level: Option<u64>, user_id: Option<u64> }
+
+@derive(std.Json)
+struct GlProtected { name: str, push_access_levels: Vec<GlAccess> = [], code_owner_approval_required: Option<bool> }
+
+@derive(std.Json)
+struct GlPushRule {
+    reject_unsigned_commits: Option<bool>
+    author_email_regex: Option<str>
+    branch_name_regex: Option<str>
+    commit_message_regex: Option<str>
+    commit_message_negative_regex: Option<str>
+    file_name_regex: Option<str>
+    max_file_size: Option<u64>
+    commit_committer_check: Option<bool>
+    commit_committer_name_check: Option<bool>
+    member_check: Option<bool>
+    prevent_secrets: Option<bool>
+    reject_non_dco_commits: Option<bool>
+}
+
+struct GlRole { me: GlUser, level: u64 }
 
 pub struct GlPeople { viewer: str, insiders: Vec<str> }
 
@@ -222,8 +263,127 @@ priv fn known_people(t: Target, cache: view std.sync.Shared<std.sync.Mutex<Optio
     people
 }
 
+/// Matches a protected branch pattern, where `*` stands for any text.
+pub fn covers(pattern: str, branch: str) -> bool {
+    let parts = pattern.split("*")
+    if parts.len() == 1 { return pattern == branch }
+    let last = parts.len() - 1
+    if branch.len() + 1 < pattern.len() + 2 - parts.len() || !branch.starts_with(parts[0]) || !branch.ends_with(parts[last]) { return false }
+    let rest: str = branch[parts[0].len()..branch.len() - parts[last].len()].clone()
+    for i in 1..last {
+        match (try rest.find(parts[i])) {
+            .Ok(at) => { rest = rest[at + parts[i].len()..rest.len()].clone() }
+            .Err(_) => return false
+        }
+    }
+    true
+}
+
+priv fn grants(p: GlProtected, role: GlRole) -> bool {
+    for a in p.push_access_levels {
+        if a.user_id.is_some() && a.user_id == role.me.id { return true }
+        if a.user_id is .None && (a.access_level ?? 0) >= 30 && role.level >= (a.access_level ?? 0) { return true }
+    }
+    false
+}
+
+priv fn gitlab_role(t: Target) -> GlRole needs { Client } fails { ReadError } {
+    let me = client_get<GlUser>("user")?
+    match (try client_get<GlMember>("projects/${encoded(t.project)}/members/all/${me.id ?? 0}")) {
+        .Ok(m) => GlRole { me, level: m.access_level }
+        .Err(.Denied(_)) => GlRole { me, level: 0 }
+        .Err(e) => fail e
+    }
+}
+
+priv fn push_rule_barriers(t: Target, role: GlRole, mut out: Landing) needs { Client } fails { ReadError } {
+    let rule: Option<GlPushRule> = .None
+    match (try client_get<Option<GlPushRule>>("projects/${encoded(t.project)}/push_rule")) {
+        .Ok(found) => { rule = found.clone() }
+        .Err(.Denied(why)) => {
+            let absent = why.contains("404") && role.level >= 40
+            if !absent { out.barriers.push(reason("rules_hidden", "the forge did not show the push rules", .None)) }
+        }
+        .Err(e) => fail e
+    }
+    let .Some(r) = rule else { return }
+    if r.reject_unsigned_commits ?? false { out.signed = true }
+    let texts = [r.author_email_regex, r.branch_name_regex, r.commit_message_regex, r.commit_message_negative_regex, r.file_name_regex]
+    let active = (r.max_file_size ?? 0) > 0
+    for x in texts { if !(x.clone() ?? "").is_empty() { active = true } }
+    for x in [r.commit_committer_check, r.commit_committer_name_check, r.member_check, r.prevent_secrets, r.reject_non_dco_commits] { if x ?? false { active = true } }
+    if active { out.barriers.push(reason("rule_not_checked", "the project has push rules", .None)) }
+}
+
+priv fn protected_barriers(t: Target, role: GlRole, mut out: Landing) needs { Client } fails { ReadError } {
+    let project = "projects/${encoded(t.project)}"
+    let rules = match (try client_list<GlProtected>("$project/protected_branches")) {
+        .Ok(all) => [p.clone() for p in all if covers(p.name, out.branch)]
+        .Err(.Denied(_)) => []
+        .Err(e) => fail e
+    }
+    if rules.is_empty() {
+        out.barriers.push(reason("protection_hidden", "the forge did not show how the branch is protected", .None))
+        return
+    }
+    let granted = false
+    for p in rules {
+        if grants(p, role) { granted = true }
+        if p.code_owner_approval_required ?? false { out.barriers.push(reason("review_required", "code owners must approve", .None)) }
+    }
+    if !granted { out.barriers.push(reason("push_restricted", "no push rule names this account or its role", .None)) }
+}
+
+pub fn gitlab_landing(t: Target, branch: Option<str>) -> Landing needs { Client } fails { ReadError } {
+    let project = "projects/${encoded(t.project)}"
+    let p = client_get<GlProject>(project)?
+    let name: str = branch.clone() ?? (p.default_branch.clone() ?? "")
+    if name.is_empty() { fail .Fatal("the project has no default branch; name one with --base") }
+    let b = client_get<GlBranch>("$project/repository/branches/${encoded(name)}")?
+    if !is_sha(b.commit.id) { fail .Transient("the forge returned an unusable base SHA") }
+    let trains = p.merge_trains_enabled ?? false
+    let out = Landing {
+        branch: name
+        tip: b.commit.id.clone()
+        url: p.web_url.clone()
+        archived: p.archived ?? false
+        can_push: b.can_push ?? false
+        queue: trains
+        retests: trains || (p.merge_pipelines_enabled ?? false)
+    }
+    if p.forked_from_project is .Some(origin) { out.parent = .Some(origin.path_with_namespace.clone()) }
+    if p.only_allow_merge_if_pipeline_succeeds is .Some(needed) {
+        out.required = .Some(if needed { [Rule { name: PIPELINE, producer: .None }] } else { [] })
+    }
+    let role = gitlab_role(t)?
+    if b.protected { protected_barriers(t, role, mut out)? }
+    push_rule_barriers(t, role, mut out)?
+    out
+}
+
+const PIPELINE: str = "pipeline"
+
+pub fn gitlab_evidence(t: Target, sha: str) -> Option<Vec<Check>> needs { Client } fails { ReadError } {
+    let project = "projects/${encoded(t.project)}"
+    match (try client_get<GlCommit>("$project/repository/commits/$sha")) {
+        .Ok(c) => { if c.id != sha { fail .Transient("the forge returned another commit") } }
+        .Err(.Denied(_)) => return .None
+        .Err(e) => fail e
+    }
+    let found: Vec<Latest> = []
+    for p in client_list<GlPipeline>("$project/pipelines?sha=$sha")? {
+        let source: str = p.source.clone() ?? ""
+        if p.sha != sha || p.status == "skipped" { continue }
+        let check = Check { name: PIPELINE, sha: sha.clone(), state: gitlab_state(p.status, false), eligible: source != "schedule" && source != "web", url: p.web_url.clone() }
+        keep_latest(mut found, Latest { key: "$source\n${p.branch.clone() ?? ""}", id: p.id, check })
+    }
+    .Some([f.check.clone() for f in found])
+}
+
 pub layer Forge.GitLab(t: view Target): Forge needs { Client } {
     let cache: std.sync.Shared<std.sync.Mutex<Option<GlPeople>>> = std.sync.Shared.new_mutex<Option<GlPeople>>(.None)
     fn change(number: u64) -> Snapshot fails { ReadError } { gitlab_merge(t, number, known_people(t, cache)?)? }
     fn commit(sha: str, branch: Option<str>) -> Snapshot fails { ReadError } { gitlab_commit(t, sha, branch, known_people(t, cache)?.viewer)? }
+    fn landing(branch: Option<str>) -> Landing fails { ReadError } { gitlab_landing(t, branch)? }
+    fn evidence(sha: str) -> Option<Vec<Check>> fails { ReadError } { gitlab_evidence(t, sha)? }
 }

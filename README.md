@@ -2,7 +2,7 @@
 
 # git-ship
 
-Wait for a pull request, merge request or commit without polling it yourself.
+Find out how a change can land on GitHub or GitLab, then follow it until it does.
 
 ```console
 $ git ship watch https://github.com/acme/tool/pull/7
@@ -13,12 +13,39 @@ head      a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1
     https://github.com/acme/tool/actions/runs/1
 ```
 
+```console
+$ git ship plan
+verified fast forward
+from  b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2  (1 commit)
+to    acme/tool main  a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1
+as    you, through origin
+
+routes
+  no   direct
+       - checks required
+  yes  verified fast forward
+  no   queue
+       - no queue
+  yes  request
+
+checks
+  reuse  verify: passed on this revision
+      https://github.com/acme/tool/actions/runs/1
+
+after landing, watch
+  Release: passed on the current base
+      https://github.com/acme/tool/actions/runs/2
+```
+
+`git ship plan` explains which routes the forge allows for the current commit,
+and why it rules out the others.
+
 `git ship watch` returns when a check fails, someone gives feedback, the head
 moves, the change is ready, or it closes. After a merge it follows the runs on
 the landed commit. It works with GitHub and GitLab, including self-hosted
 instances, and it only reads.
 
-There is no service, daemon or config file. git-ship calls
+There is no service or daemon, and nothing to configure. git-ship calls
 [`gh`](https://cli.github.com) and [`glab`](https://docs.gitlab.com/cli/) with
 the accounts you already use.
 
@@ -39,6 +66,8 @@ supports macOS 15 on Apple silicon and Linux with glibc.
 ## Use
 
 ```sh
+git ship plan                           # how can this commit land?
+git ship plan --base <branch>           # on another branch
 git ship watch <url>                    # wait until something needs you
 git ship watch <url> --since <cursor>   # continue from the last report
 git ship watch <url> --head <sha>       # you just pushed this commit
@@ -48,8 +77,8 @@ git ship watch <url> --json             # one JSON object on stdout
 
 | Exit | Outcomes |
 |---|---|
-| 0 | `ready`, `runs_passed`, `no_runs_observed` |
-| 1 | `attention`, `head_changed`, `closed`, `runs_failed` |
+| 0 | `ready`, `runs_passed`, `no_runs_observed`, or a plan with a route |
+| 1 | `attention`, `head_changed`, `closed`, `runs_failed`, or a `blocked` plan |
 | 2 | Usage, sign-in or client error, explained on stderr |
 | 3 | `timeout`, or `pending` from `status` |
 | 130 | `interrupted` |
@@ -72,6 +101,28 @@ permission to merge.
 - On GitHub, a required approval must name the current head, even if GitHub
   still accepts an older one.
 - `runs_passed` says nothing about whether a deployment works.
+
+## What a plan promises
+
+- A push route needs proof. If the forge hides a rule, or shows one git-ship
+  doesn't know, the plan falls back to a request.
+- Your power to bypass a rule never counts.
+- A check is reused only if it passed on this exact commit. The same files under
+  another commit don't count, and neither does a merge queue's own rerun.
+- git-ship compares with the base the forge reports now. It doesn't fetch, so it
+  may ask you to.
+- Access is that of your `gh` or `glab` account. `git push` may use another one.
+- Signed commits are recognised but not verified.
+
+Two optional Git settings make plans stricter. Scope them by URL:
+
+```sh
+git config --global ship.https://github.com/acme.route request        # never push
+git config --global ship.https://github.com/acme/tool.keep Scan,Deploy # always watch these
+```
+
+`ship.<url>.forge` names the forge, `github` or `gitlab`, when the host name
+doesn't tell.
 
 ## Limits
 
