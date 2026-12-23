@@ -1,0 +1,18 @@
+#!/usr/bin/env -S python3 -I
+import os, shutil, sys
+argv, words = sys.argv[1:], sys.argv[1:]
+while words[:1] == ["-c"]:
+    words = words[2:]
+reads = {"rev-parse", "remote", "symbolic-ref", "status", "config", "cat-file", "merge-base", "rev-list", "log"}
+bad = not words or words[0] not in reads
+bad |= words[:1] == ["remote"] and words[1:2] not in ([], ["get-url"])
+bad |= words[:1] == ["config"] and words[1:2] not in (["--get"], ["--get-urlmatch"])
+bad |= words[:1] == ["symbolic-ref"] and words[1:] != ["--quiet", "--short", "HEAD"]
+if bad:
+    with open(os.environ["LAB_DIR"] + "/refused", "a") as f:
+        f.write(f"git: {argv}\n")
+    sys.exit(97)
+with open(os.environ["LAB_DIR"] + "/pids", "a") as f:
+    f.write(f"{os.getpid()}\n")
+real = shutil.which("git", path=os.environ["PATH"].split(":", 1)[1])
+os.execv(real, [real, *argv])

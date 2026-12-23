@@ -1,0 +1,129 @@
+namespace gitship
+
+pub struct PlanRequest {
+    pub remote: Option<str> = .None
+    pub base: Option<str> = .None
+    pub forge: Option<ForgeKind> = .None
+}
+
+@derive(std.Json)
+pub struct PlanTo { forge: str, host: str, project: str, remote: str, branch: str, sha: str, actor: str }
+
+@derive(std.Json)
+pub struct PlanHead { sha: str, branch: Option<str>, commits: Option<u64> }
+
+@derive(std.Json)
+pub struct Plan {
+    pub version: u32 = 1
+    pub route: Route
+    pub to: Option<PlanTo> = .None
+    pub head: PlanHead
+    pub routes: Vec<Candidate> = []
+    pub checks: Vec<Step> = []
+    pub after: Vec<Followup> = []
+    pub notes: Vec<Reason> = []
+}
+
+pub fn read_failure(e: ReadError) -> Stopped {
+    match e {
+        .Cancelled => Stopped { why: "interrupted", code: 130 }
+        .TimedOut => Stopped { why: "the forge client did not answer in time" }
+        .RateLimited(why) => Stopped { why: "rate limited: $why" }
+        .Transient(why) | .Denied(why) | .Fatal(why) => Stopped { why: why.clone() }
+    }
+}
+
+pub fn unclear(c: Checkout, r: Reason) -> Plan {
+    Plan { route: .Blocked, head: PlanHead { sha: c.head.clone(), branch: c.branch.clone(), commits: .None }, notes: [r.clone()] }
+}
+
+pub fn kind_of(d: Destination, asked: Option<ForgeKind>, prefs: Prefs, env: Vec<(str, str)>) -> ForgeKind fails { Stopped } {
+    if asked is .Some(kind) { return kind }
+    if prefs.forge is .Some(name) { return parse_kind(name) catch { _ => fail Stopped { why: "git config ship.forge must be github or gitlab" } } }
+    if d.host == "github.com" { return .GitHub }
+    if d.host == "gitlab.com" { return .GitLab }
+    for (key, value) in env {
+        let host = bare_host(value)
+        if key == "GH_HOST" && host == d.host { return .GitHub }
+        if (key == "GITLAB_HOST" || key == "GL_HOST") && host == d.host { return .GitLab }
+    }
+    if d.host.contains("gitlab") { return .GitLab }
+    if d.host.contains("github") { return .GitHub }
+    fail Stopped { why: "cannot tell which forge ${d.host} runs; add --forge github or --forge gitlab" }
+}
+
+pub fn parse_kind(name: str) -> ForgeKind fails { Usage } {
+    match name {
+        "github" => .GitHub
+        "gitlab" => .GitLab
+        _ => fail Usage { why: "the forge must be github or gitlab" }
+    }
+}
+
+priv fn seen(sha: str) -> Option<Vec<Check>> needs { Forge } fails { Stopped } {
+    Forge.evidence(sha) catch { e => fail read_failure(e) }
+}
+
+pub fn survey(c: Checkout, d: Destination, kind: ForgeKind, prefs: Prefs, base: Option<str>) -> Plan needs { Forge, Git } fails { Stopped } {
+    let landing = Forge.landing(base) catch { e => fail read_failure(e) }
+    let distance = measure(c, landing.tip)?
+    let evidence = seen(c.head)?
+    let earlier: Option<Earlier> = .None
+    if same_files_before(c, d.remote)? is .Some(sha) {
+        if seen(sha)? is .Some(checks) { earlier = .Some(Earlier { sha, checks }) }
+    }
+    let tip = Forge.commit(landing.tip, .Some(landing.branch.clone())) catch { e => fail read_failure(e) }
+
+    let notes: Vec<Reason> = []
+    if c.dirty { notes.push(reason("uncommitted_changes", "this plan covers only the commit", .None)) }
+    if evidence is .None { notes.push(reason("not_on_forge", "the forge does not have this revision yet", .None)) }
+    if landing.parent is .Some(parent) { notes.push(reason("fork", "${d.project} is a fork of $parent", .None)) }
+    if !landing.can_push { notes.push(reason("no_push_access", "push to a fork to open the request", .None)) }
+    if landing.required is .None { notes.push(reason("requirements_unknown", "the forge did not show which checks are required", .None)) }
+
+    let f = Facts { head: c.head.clone(), distance, landing, evidence, earlier, after: tip.checks.clone(), prefs: prefs.clone() }
+    let checks = steps(f)
+    let all = routes(f, checks)
+    Plan {
+        route: pick(all)
+        to: .Some(PlanTo { forge: kind.name(), host: d.host.clone(), project: d.project.clone(), remote: d.remote.clone(), branch: f.landing.branch.clone(), sha: f.landing.tip.clone(), actor: tip.viewer.clone() })
+        head: PlanHead { sha: c.head.clone(), branch: c.branch.clone(), commits: if f.distance.base_known { .Some(f.distance.commits) } else { .None } }
+        routes: all
+        checks
+        after: followups(f)
+        notes
+    }
+}
+
+priv fn entry(mut out: str, label: str, text: str, url: Option<str>) {
+    out.push("$label${plain(text, 300)}\n")
+    if url is .Some(link) { out.push("      ${plain(link, 400)}\n") }
+}
+
+priv fn said(r: Reason) -> str {
+    let text = r.code.replace("_", " ")
+    if r.detail is .Some(d) { "$text: $d" } else { text }
+}
+
+pub fn describe_plan(p: Plan) -> str {
+    let out = "${words(p.route)}\n"
+    if p.to is .Some(to) {
+        out.push("from  ${p.head.sha}${if p.head.commits is .Some(n) { "  ($n ${if n == 1 { "commit" } else { "commits" }})" } else { "" }}\n")
+        out.push("to    ${to.project} ${plain(to.branch, 200)}  ${to.sha}\n")
+        out.push("as    ${plain(to.actor, 100)}, through ${plain(to.remote, 100)}\n")
+    }
+    if !p.routes.is_empty() { out.push("\nroutes\n") }
+    for r in p.routes {
+        if r.allowed { out.push("  yes  ${words(r.route)}\n") } else {
+            out.push("  no   ${words(r.route)}\n")
+            for x in r.reasons { entry(mut out, "       - ", said(x), x.url) }
+        }
+    }
+    if !p.checks.is_empty() { out.push("\nchecks\n") }
+    for s in p.checks { entry(mut out, "  ${words(s.action)}  ", "${s.check}: ${s.why}${if s.required { "" } else { " (not required)" }}", s.url) }
+    if !p.after.is_empty() { out.push("\nafter landing, watch\n") }
+    for a in p.after { entry(mut out, "  ", "${a.check}: ${a.why}", a.url) }
+    if !p.notes.is_empty() { out.push("\nnotes\n") }
+    for n in p.notes { entry(mut out, "  - ", said(n), n.url) }
+    out
+}

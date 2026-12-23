@@ -115,13 +115,17 @@ priv fn drops(key: str, value: str, host: str, owner: Option<str>) -> bool {
     }
 }
 
+pub fn bare_host(value: str) -> str {
+    let bare = value.replace("https://", "").replace("http://", "").ascii_lower_str()
+    if bare.ends_with("/") { bare[0..bare.len() - 1].clone() } else { bare }
+}
+
 pub fn child_env(entries: Vec<(str, str)>, t: Target) -> Vec<str> {
     let owner: Option<str> = .None
     for (key, value) in entries {
         let names = if t.forge is .GitHub { key == "GH_HOST" } else { key == "GITLAB_HOST" || key == "GL_HOST" || key == "GITLAB_URI" }
         if names && !value.is_empty() {
-            let bare = value.replace("https://", "").replace("http://", "").ascii_lower_str()
-            owner = .Some(if bare.ends_with("/") { bare[0..bare.len() - 1].clone() } else { bare })
+            owner = .Some(bare_host(value))
         }
     }
     let out: Vec<str> = ["GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GLAB_CHECK_UPDATE=false", "GLAB_NO_PROMPT=true", "GH_TELEMETRY=false", "GLAB_SEND_TELEMETRY=false", "NO_COLOR=1"]

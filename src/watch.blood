@@ -36,7 +36,7 @@ pub struct Report {
     pub cursor: Option<str> = .None
 }
 
-pub struct Stopped { why: str }
+pub struct Stopped { why: str, code: u8 = 2 }
 
 pub fn exit_code(outcome: Outcome) -> u8 {
     match outcome {

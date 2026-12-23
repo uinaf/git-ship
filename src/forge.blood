@@ -76,4 +76,8 @@ pub service Forge {
     fn change(number: u64) -> Snapshot fails { ReadError }
     /// `branch` is set when the commit landed there. Then only the runs that landing started count.
     fn commit(sha: str, branch: Option<str>) -> Snapshot fails { ReadError }
+    /// How a change may land on `branch`, or on the default branch.
+    fn landing(branch: Option<str>) -> Landing fails { ReadError }
+    /// Every check on exactly this commit, or nothing when the forge does not show the commit.
+    fn evidence(sha: str) -> Option<Vec<Check>> fails { ReadError }
 }

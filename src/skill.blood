@@ -3,13 +3,40 @@ namespace gitship
 const SKILL: str = """
 ---
 name: git-ship
-description: "Watch a GitHub pull request, GitLab merge request or pushed commit until it needs action. Use after opening or updating a change, while waiting for checks or review, and after a merge or direct push."
+description: "Plan how a commit can land on GitHub or GitLab, then watch the pull request, merge request or commit until it needs action. Use before pushing or opening a change, while waiting for checks or review, and after a merge or direct push."
 ---
 
 # git-ship
 
 `git ship` waits so you don't have to poll. It only reads. It uses the accounts
 signed in to `gh` and `glab`.
+
+## Plan
+
+```sh
+git ship plan --json
+```
+
+Run it in the checkout, on the commit you want to land. It explains the route
+the forge allows and which checks still need to run. It never fetches, pushes or
+opens anything.
+
+| `route` | Meaning |
+|---|---|
+| `direct` | You may push this commit to the branch. No check is required. |
+| `verified_fast_forward` | You may push this exact commit. Its required checks already passed. |
+| `queue` | Open a request and add it to the merge queue or train. |
+| `request` | Open a pull or merge request. |
+| `blocked` | Exit 1. Read `notes`, and `reasons` in each of the `routes`. |
+
+- A route says what the forge allows. The user and the repository's guide decide
+  whether to take it.
+- For a direct route, push `head.sha` itself, without force. If the base moved,
+  the forge rejects it. Plan again.
+- `checks` says `reuse`, `wait`, `run` or `fix` for each check. Only a pass on
+  this exact commit is reused.
+- `after` lists work to watch once the change lands, such as releases and scans.
+- `ambiguous_remote`: ask which remote to use, then pass `--remote`.
 
 ## Watch
 

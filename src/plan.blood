@@ -1,0 +1,189 @@
+namespace gitship
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Route { Direct, VerifiedFastForward, Queue, Request, Blocked }
+
+@derive(std.Json)
+pub struct Candidate { pub route: Route, pub allowed: bool, pub reasons: Vec<Reason> }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Action { Reuse, Wait, Run, Fix }
+
+@derive(std.Json)
+pub struct Step {
+    pub check: str
+    pub required: bool
+    pub action: Action
+    pub why: str
+    pub url: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct Followup { pub check: str, pub why: str, pub url: Option<str> = .None }
+
+/// Everything the forge says about landing on one branch.
+pub struct Landing {
+    pub branch: str
+    pub tip: str
+    pub url: str
+    pub parent: Option<str> = .None
+    pub archived: bool = false
+    pub can_push: bool = false
+    pub queue: bool = false
+    pub retests: bool = false
+    pub signed: bool = false
+    pub linear: bool = false
+    pub required: Option<Vec<Rule>> = .None
+    pub barriers: Vec<Reason> = []
+}
+
+pub struct Earlier { sha: str, checks: Vec<Check> }
+
+pub struct Facts {
+    pub head: str
+    pub distance: Distance
+    pub landing: Landing
+    pub evidence: Option<Vec<Check>> = .None
+    pub earlier: Option<Earlier> = .None
+    pub after: Vec<Check> = []
+    pub prefs: Prefs = Prefs {}
+}
+
+priv fn why(code: str, detail: str) -> Reason { reason(code, detail, .None) }
+
+priv fn counts(rule: Rule, c: Check, sha: str) -> bool {
+    if !c.eligible || c.sha != sha || c.name != rule.name { return false }
+    match rule.producer { .None => true, .Some(want) => match c.producer { .Some(got) => got == want, .None => false } }
+}
+
+priv fn combine(a: State, b: State) -> State {
+    if a is .Failed || b is .Failed { return .Failed }
+    if a is .Manual || b is .Manual { return .Manual }
+    if a is .Pending || b is .Pending { return .Pending }
+    .Passed
+}
+
+priv fn result(rule: Rule, checks: Vec<Check>, sha: str) -> Option<Check> {
+    let out: Option<Check> = .None
+    for c in checks {
+        if !counts(rule, c, sha) { continue }
+        let state = if out is .Some(before) { combine(before.state, c.state) } else { c.state }
+        if out is .None || state != .Passed { out = .Some(Check { state, ..c.clone() }) }
+    }
+    out
+}
+
+priv fn step(rule: Rule, f: Facts) -> Step {
+    let checks: Vec<Check> = f.evidence.clone() ?? []
+    let out = Step { check: rule.name.clone(), required: true, action: .Run, why: "has not run on this revision" }
+    if result(rule, checks, f.head) is .Some(c) {
+        out.url = c.url.clone()
+        match c.state {
+            .Failed => { out.action = .Fix; out.why = "failed on this revision" }
+            .Manual => { out.action = .Fix; out.why = "waits for a manual action" }
+            .Pending => { out.action = .Wait; out.why = "is running on this revision" }
+            .Passed => {
+                if f.landing.retests { out.why = "passed on this revision, but the forge tests the merged result" } else {
+                    out.action = .Reuse
+                    out.why = "passed on this revision"
+                }
+            }
+        }
+        return out
+    }
+    for c in checks {
+        if c.name == rule.name && c.sha == f.head { out.why = if c.eligible { "ran from another app" } else { "only a manual or scheduled run exists" } }
+    }
+    if f.earlier is .Some(old) {
+        if result(rule, old.checks, old.sha) is .Some(c) {
+            let short: str = old.sha[0..12].clone()
+            out.why = if c.state is .Passed { "passed on $short, which has the same files but is another revision" } else { "did not pass on $short, which has the same files" }
+        }
+    }
+    out
+}
+
+pub fn steps(f: Facts) -> Vec<Step> {
+    let rules: Vec<Rule> = f.landing.required.clone() ?? []
+    let out: Vec<Step> = []
+    let named: Vec<str> = []
+    for r in rules {
+        out.push(step(r, f))
+        named.push(r.name.clone())
+    }
+    for c in f.evidence.clone() ?? [] {
+        if named.contains(c.name) || c.state is .Passed || c.optional { continue }
+        named.push(c.name.clone())
+        let waits = c.state is .Pending
+        out.push(Step { check: c.name.clone(), required: false, action: if waits { .Wait } else { .Fix }, why: if waits { "is running on this revision" } else { "did not pass on this revision" }, url: c.url.clone() })
+    }
+    out
+}
+
+pub fn followups(f: Facts) -> Vec<Followup> {
+    let out: Vec<Followup> = []
+    let named: Vec<str> = []
+    for c in f.after {
+        if named.contains(c.name) { continue }
+        named.push(c.name.clone())
+        let word = match c.state { .Passed => "passed", .Failed => "failed", .Pending => "is running", .Manual => "waits for a manual action" }
+        out.push(Followup { check: c.name.clone(), why: "$word on the current base", url: c.url.clone() })
+    }
+    for name in f.prefs.keep {
+        if !named.contains(name) { out.push(Followup { check: name.clone(), why: "kept by git config" }) }
+    }
+    out
+}
+
+priv fn push_barriers(f: Facts) -> Vec<Reason> {
+    let l = f.landing.clone()
+    let out: Vec<Reason> = []
+    if !l.can_push { out.push(why("no_push_access", "")) }
+    for b in l.barriers { out.push(b.clone()) }
+    if l.queue { out.push(why("queue_required", "")) }
+    if f.prefs.request_only { out.push(why("request_preferred", "git config ship.route")) }
+    if !f.distance.base_known {
+        out.push(why("base_moved", "fetch ${l.branch}, then plan again"))
+    } else {
+        if !f.distance.fast_forward { out.push(why("base_moved", "${l.branch} has commits that this revision lacks")) }
+        if l.linear && f.distance.merges { out.push(why("merge_commits", "${l.branch} needs a linear history")) }
+        if l.signed && f.distance.unsigned { out.push(why("unsigned_commits", "")) }
+    }
+    if l.required is .None { out.push(why("requirements_unknown", "the forge did not show which checks are required")) }
+    out
+}
+
+pub fn routes(f: Facts, checks: Vec<Step>) -> Vec<Candidate> {
+    let stops: Vec<Reason> = []
+    if f.landing.archived { stops.push(why("archived", "")) }
+    if f.distance.landed { stops.push(why("nothing_to_land", "${f.landing.branch} already has these files")) }
+
+    let direct = stops.clone()
+    for b in push_barriers(f) { direct.push(b.clone()) }
+    let verified = direct.clone()
+    let required = [s.clone() for s in checks if s.required]
+    if required.is_empty() {
+        if f.landing.required.is_some() { verified.push(why("no_required_checks", "")) }
+    } else {
+        direct.push(why("checks_required", ""))
+        for s in required { if s.action != .Reuse { verified.push(why("check_not_passed", s.check)) } }
+    }
+    let queue = stops.clone()
+    if !f.landing.queue { queue.push(why("no_queue", "")) }
+    let request = stops.clone()
+    if f.landing.queue { request.push(why("queue_required", "")) }
+
+    let out: Vec<Candidate> = []
+    out.push(Candidate { route: .Direct, allowed: direct.is_empty(), reasons: direct })
+    out.push(Candidate { route: .VerifiedFastForward, allowed: verified.is_empty(), reasons: verified })
+    out.push(Candidate { route: .Queue, allowed: queue.is_empty(), reasons: queue })
+    out.push(Candidate { route: .Request, allowed: request.is_empty(), reasons: request })
+    out
+}
+
+pub fn pick(all: Vec<Candidate>) -> Route {
+    for o in all { if o.allowed { return o.route } }
+    .Blocked
+}

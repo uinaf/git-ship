@@ -2,17 +2,22 @@ namespace gitship
 
 const WEEK_NS: u64 = 604_800_000_000_000
 
+const PLAN_NS: u64 = 120_000_000_000
+
 const VERSION: str = "0.1.0"
 
 const USAGE: str = """
-git-ship watches one pull request, merge request or commit. It never writes to the forge.
+git-ship plans how a change can land and watches it until it does. It only reads.
 
   git ship watch <url> [--since <cursor>]   wait until something needs you
   git ship status <url>                     read it once
+  git ship plan                             explain how HEAD can land, and which checks it needs
   git ship skill                            print the agent skill
 
 Options
   --json             print one JSON object
+
+Options for watch and status
   --since <cursor>   continue from an earlier report
   --head <sha>       the commit you just pushed; wait for the forge to show it
   --timeout <time>   stop waiting after this long (30m)
@@ -21,9 +26,14 @@ Options
   --appear <time>    how long to wait for a first check (2m)
   --bot-wait <time>  how long to wait for a requested bot review (5m)
 
+Options for plan
+  --base <branch>    the branch to land on (the default branch)
+  --remote <name>    the remote to land through (what git push would use)
+  --forge <kind>     github or gitlab, when the host name doesn't tell
+
 Exit codes
-  0    ready, runs_passed, no_runs_observed
-  1    attention, head_changed, closed, runs_failed
+  0    ready, runs_passed, no_runs_observed, or a plan with a route
+  1    attention, head_changed, closed, runs_failed, or a blocked plan
   2    usage or forge client error
   3    timeout, pending
   130  interrupted
@@ -107,7 +117,7 @@ priv fn line(mut out: str, label: str, r: Reason) {
     if r.url is .Some(url) { out.push("    ${plain(url, 400)}\n") }
 }
 
-priv fn words(o: Outcome) -> str { std.json.encode(o).replace("\"", "").replace("_", " ") }
+pub fn words<T: std.Json>(o: T) -> str { std.json.encode(o).replace("\"", "").replace("_", " ") }
 
 pub fn describe(r: Report) -> str {
     let mark = if r.target.target.len() >= 40 { "@" } else if r.target.forge == "gitlab" { "!" } else { "#" }
@@ -123,10 +133,71 @@ pub fn describe(r: Report) -> str {
     out
 }
 
+pub struct PlanOptions { request: PlanRequest, json: bool }
+
+pub fn parse_plan(argv: Vec<str>) -> PlanOptions fails { Usage } {
+    let out = PlanOptions { request: PlanRequest {}, json: false }
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg: str = argv[i].clone()
+        i += 1
+        if arg == "--json" {
+            out.json = true
+            continue
+        }
+        if arg != "--base" && arg != "--remote" && arg != "--forge" { fail Usage { why: "plan does not take $arg" } }
+        if i >= argv.len() || argv[i].is_empty() || argv[i].starts_with("-") { fail Usage { why: "$arg needs a value" } }
+        let value: str = argv[i].clone()
+        i += 1
+        match arg {
+            "--base" => { out.request.base = .Some(value) }
+            "--remote" => { out.request.remote = .Some(value) }
+            _ => { out.request.forge = .Some(parse_kind(value)?) }
+        }
+    }
+    out
+}
+
+priv fn make_plan(q: PlanRequest, w: std.sys.SignalWatcher) -> Plan needs { std.sys.Host } fails { Stopped } {
+    let vars = std.sys.Env.vars()
+    let deadline = std.sys.Clock.now() + PLAN_NS
+    let env = git_env(vars)
+    provide { Git.Cli(env, deadline, w) } {
+        let c = read_checkout()?
+        let d = match choose_remote(c, q.remote) {
+            .Found(to) => to.clone()
+            .Unclear(why) => return unclear(c, why)
+        }
+        let prefs = read_prefs(d.host, d.project)?
+        let kind = kind_of(d, q.forge, prefs, vars)?
+        let t = Target { forge: kind, host: d.host.clone(), project: d.project.clone(), subject: .Commit(c.head.clone()) }
+        let caller = Caller { program: kind.program(), host: d.host.clone(), env: child_env(vars, t), deadline }
+        provide { Client.Cli(caller, w) } {
+            match kind {
+                .GitHub => provide { Forge.GitHub(t) } { survey(c, d, kind, prefs, q.base)? }
+                .GitLab => provide { Forge.GitLab(t) } { survey(c, d, kind, prefs, q.base)? }
+            }
+        }
+    }
+}
+
 priv fn go(argv: Vec<str>) -> u8 needs { std.sys.Host } fails { Usage, Stopped, std.sys.IoError } {
     let first: str = if argv.len() > 0 { argv[0].clone() } else { "help" }
     match first {
         "watch" | "status" => {}
+        "plan" => {
+            let options = parse_plan(argv)?
+            let w = std.sys.Signals.open([.Int, .Term])?
+            let result = try make_plan(options.request, w)
+            w.close()?
+            return match move result {
+                .Ok(plan) => {
+                    std.sys.Stdio.write_out(if options.json { "${std.json.encode(plan)}\n" } else { describe_plan(plan) })?
+                    if plan.route is .Blocked { 1 } else { 0 }
+                }
+                .Err(e) => fail e
+            }
+        }
         "skill" => {
             std.sys.Stdio.write_out("${SKILL.trim()}\n")?
             return 0
@@ -167,7 +238,7 @@ priv fn go(argv: Vec<str>) -> u8 needs { std.sys.Host } fails { Usage, Stopped, 
 pub fn main() -> u8 needs { std.sys.Host } {
     try { go(std.os.args())? } catch {
         Usage { why } => { std.sys.Stdio.eprintln("git-ship: $why (see git ship --help)"); 2 }
-        Stopped { why } => { std.sys.Stdio.eprintln("git-ship: ${plain(why, 400)}"); 2 }
+        Stopped { why, code } => { std.sys.Stdio.eprintln("git-ship: ${plain(why, 400)}"); code }
         std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("git-ship: io error $path"); 2 }
     }
 }
