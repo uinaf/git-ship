@@ -128,7 +128,12 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --generate-notes --title "$TAG"
-          gh release upload "$TAG" dist/*.tar.gz dist/checksums.txt --clobber
-          gh release edit "$TAG" --draft=false --latest
+          draft=$(gh release view "$TAG" --json isDraft --jq .isDraft) || {
+            gh release create "$TAG" --draft --verify-tag --generate-notes --title "$TAG"
+            draft=true
+          }
+          if [ "$draft" = true ]; then
+            gh release upload "$TAG" dist/*.tar.gz dist/checksums.txt --clobber
+            gh release edit "$TAG" --draft=false --latest
+          fi
           test "$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq .immutable)" = true
