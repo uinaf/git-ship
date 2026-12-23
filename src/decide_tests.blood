@@ -1,0 +1,134 @@
+namespace gitship
+
+const SHA_A: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const SHA_B: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+@derive(Eq, Ord, Hash, Copy)
+pub enum Run { Absent, Passed, Failed }
+
+@derive(Eq, Ord, Hash, Copy)
+pub enum Told { Nothing, ReadyA, ReadyB }
+
+@derive(Eq, Ord, Hash, Copy)
+pub struct World {
+    head_b: bool
+    a: Run
+    b: Run
+    posted: bool
+    knows_b: bool
+    knows_post: bool
+    told_post: bool
+    told: Told
+}
+
+@derive(Eq, Ord, Hash, Copy)
+pub enum Event { Push, FinishA { ok: bool }, FinishB { ok: bool }, Post, Observe }
+
+@derive(Copy, Eq)
+pub enum Bug { None, IgnoreSha, SwallowPost }
+
+@derive(Copy)
+pub struct Race { bug: Bug }
+
+priv fn head_of(b: bool) -> str { if b { SHA_B.clone() } else { SHA_A.clone() } }
+
+priv fn add_run(mut checks: Vec<Check>, sha: str, r: Run) {
+    if r is .Absent { return }
+    let state: State = if r is .Passed { .Passed } else { .Failed }
+    checks.push(Check { name: "verify", sha: sha.clone(), state, producer: .Some(1) })
+}
+
+priv fn seen_by_forge(m: Race, s: World) -> Snapshot {
+    let head = head_of(s.head_b)
+    let snap = Snapshot { viewer: "me", url: "", life: .Open, head: head.clone(), mergeable: true, required: .Some([Rule { name: "verify", producer: .Some(1) }]) }
+    let blind = m.bug is .IgnoreSha
+    add_run(mut snap.checks, if blind { head } else { SHA_A }, s.a)
+    add_run(mut snap.checks, if blind { head } else { SHA_B }, s.b)
+    if s.posted { snap.activity.push(Activity { id: "p", at: 5, author: "rev", trusted: true, url: .None }) }
+    snap
+}
+
+impl verify.Named<Event> for Race {
+    fn action_name(_m: Self, a: Event) -> str {
+        match a { .Push => "push", .FinishA(_) => "finish_a", .FinishB(_) => "finish_b", .Post => "post", .Observe => "observe" }
+    }
+}
+
+impl verify.Model<World, Event> for Race {
+    fn init(_m: Self, mut out: Vec<World>) {
+        out.push(World { head_b: false, a: .Absent, b: .Absent, posted: false, knows_b: false, knows_post: false, told_post: false, told: .Nothing })
+    }
+    fn actions(_m: Self, s: World, mut out: Vec<Event>) {
+        if !s.head_b { out.push(.Push) }
+        for ok in [true, false] {
+            if s.a is .Absent { out.push(.FinishA(ok)) }
+            if s.head_b && s.b is .Absent { out.push(.FinishB(ok)) }
+        }
+        if !s.posted { out.push(.Post) }
+        if s.told is .Nothing { out.push(.Observe) }
+    }
+    fn step(m: Self, s: World, a: Event) -> Option<World> {
+        match a {
+            .Push => .Some(World { head_b: true, ..s })
+            .FinishA(ok) => .Some(World { a: if ok { .Passed } else { .Failed }, ..s })
+            .FinishB(ok) => .Some(World { b: if ok { .Passed } else { .Failed }, ..s })
+            .Post => .Some(World { posted: true, ..s })
+            .Observe => {
+                let snap = seen_by_forge(m, s)
+                let seen: Vec<str> = if s.knows_post { ["p"] } else { [] }
+                let memory = Memory { viewer: "me", head: head_of(s.knows_b), seen }
+                match decide(memory, snap) {
+                    .HeadChanged(_) => .Some(World { knows_b: true, knows_post: s.knows_post || (m.bug is .SwallowPost && s.posted), ..s })
+                    .Attention(reasons) => {
+                        let told = s.told_post
+                        for r in reasons { if r.code == "feedback" { told = true } }
+                        .Some(World { told_post: told, knows_post: s.posted, ..s })
+                    }
+                    .Settled { .. } => .Some(World { told: if s.head_b { .ReadyB } else { .ReadyA }, ..s })
+                    _ => .Some(s)
+                }
+            }
+        }
+    }
+    fn check(_m: Self, s: World, mut broken: Vec<verify.FailureId>) {
+        let lied = (s.told is .ReadyB && !(s.b is .Passed)) || (s.told is .ReadyA && !(s.a is .Passed))
+        if lied { broken.push(verify.FailureId.in_suite("watch", "state", verify.FailureKind.Custom("false_ready"))) }
+        if s.knows_post && !s.told_post { broken.push(verify.FailureId.in_suite("watch", "state", verify.FailureKind.Custom("lost_feedback"))) }
+    }
+}
+
+test "no order of events gives a false ready or loses feedback" {
+    let explored = verify.spec<Race, World, Event>(Race { bug: .None }).try_explore(.{ name: "watch", deadlock: false })
+    explored.verdict.assert_proved()
+    assert explored.space.states_len() > 50
+}
+
+test "the model catches both bugs it is there for" {
+    let blind = verify.spec<Race, World, Event>(Race { bug: .IgnoreSha }).try_explore(.{ name: "watch", deadlock: false }).verdict
+    let deaf = verify.spec<Race, World, Event>(Race { bug: .SwallowPost }).try_explore(.{ name: "watch", deadlock: false }).verdict
+    verify.assert_all_break([
+        verify.breaks("ignore_sha", blind, op: .Some("state"), kind: .Some(verify.FailureKind.Custom("false_ready"))),
+        verify.breaks("swallow_post", deaf, op: .Some("state"), kind: .Some(verify.FailureKind.Custom("lost_feedback"))),
+    ])
+}
+
+test "settling restarts when a check changes" {
+    let p = Patience { settle: 10, appear: 50, bots: 100 }
+    let h = Hold { started: 0, since: 0 }
+    assert holds(mut h, "x", false, false, 5, p)
+    assert holds(mut h, "x", false, false, 14, p)
+    assert !holds(mut h, "x", false, false, 15, p)
+    assert holds(mut h, "y", false, false, 20, p)
+    assert !holds(mut h, "y", false, false, 30, p)
+    assert holds(mut h, "y", true, false, 49, p)
+    assert !holds(mut h, "y", true, false, 50, p)
+    assert holds(mut h, "y", false, true, 119, p)
+    assert !holds(mut h, "y", false, true, 120, p)
+}
+
+test "a cursor survives a round trip" {
+    let t = Target { forge: .GitLab, host: "gitlab.com", project: "a/b/c", subject: .Change(5) }
+    let m = Memory { viewer: "me", head: SHA_A.clone(), mark: 7, seen: ["1", "2"] }
+    let back = parse_cursor(encode_cursor(t, m), t)?
+    assert back.head == m.head && back.mark == 7 && back.seen.len() == 2 && back.viewer == "me"
+}

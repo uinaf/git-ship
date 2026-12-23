@@ -1,0 +1,234 @@
+namespace gitship
+
+const ATTEMPTS: u64 = 3
+const RETRY_WAIT_NS: u64 = 2_000_000_000
+const RATE_WAIT_NS: u64 = 60_000_000_000
+
+pub struct Request {
+    pub target: Target
+    pub since: Option<Memory> = .None
+    pub once: bool = false
+    pub timeout: u64 = 1_800_000_000_000
+    pub interval: u64 = 30_000_000_000
+    pub patience: Patience = Patience {}
+}
+
+@derive(std.Json)
+pub struct Place { forge: str, host: str, project: str, target: str }
+
+@derive(std.Json)
+pub struct Report {
+    pub version: u32 = 1
+    pub outcome: str
+    pub target: Place
+    pub url: Option<str> = .None
+    pub previous: Option<str> = .None
+    pub head: Option<str> = .None
+    pub landed: Option<str> = .None
+    pub reasons: Vec<Reason> = []
+    pub unread: Vec<Reason> = []
+    pub earlier_feedback: u64 = 0
+    pub cursor: Option<str> = .None
+}
+
+pub struct Stopped { why: str }
+
+pub fn exit_code(outcome: str) -> u8 {
+    match outcome {
+        "ready" | "runs_passed" | "no_runs_observed" => 0
+        "timeout" | "pending" => 3
+        "interrupted" => 130
+        _ => 1
+    }
+}
+
+priv fn read(c: Caller, t: Target, landed: Option<Snapshot>, mut people: Option<GlPeople>, w: std.sys.SignalWatcher) -> Snapshot
+    needs { std.sys.Process, std.sys.Clock, std.sys.Signals }
+    fails { ReadError }
+{
+    if t.forge is .GitLab && people is .None { people = .Some(gitlab_people(c, t, w)?) }
+    let gl: GlPeople = people.clone() ?? GlPeople { viewer: "", insiders: [] }
+    if landed is .Some(merged) {
+        let sha: str = merged.landed.clone() ?? merged.head.clone()
+        return if t.forge is .GitHub { github_commit(c, t, sha, true, w)? } else { gitlab_commit(c, t, sha, .Some(merged.base.clone()), gl.viewer, w)? }
+    }
+    match t.subject {
+        .Change(number) => if t.forge is .GitHub { github_pull(c, t, number, w)? } else { gitlab_merge(c, t, number, gl, w)? }
+        .Commit(sha) => if t.forge is .GitHub { github_commit(c, t, sha, false, w)? } else { gitlab_commit(c, t, sha, .None, gl.viewer, w)? }
+    }
+}
+
+priv fn unread(m: Memory, snap: Snapshot) -> Vec<Reason> {
+    let out: Vec<Reason> = []
+    for a in snap.activity {
+        if !a.trusted && is_news(m, a, snap.viewer) { out.push(reason("untrusted_feedback", a.author, a.url)) }
+    }
+    out
+}
+
+priv fn note(text: str, mut last: str) needs { std.sys.Stdio } {
+    if text != last {
+        std.sys.Stdio.eprintln("git-ship: ${plain(text, 400)}")
+        last = text.clone()
+    }
+}
+
+priv fn names(reasons: Vec<Reason>) -> str {
+    let out: Vec<str> = []
+    for r in reasons {
+        if out.len() == 6 { out.push("…"); break }
+        out.push(if r.detail is .Some(d) { "${r.code} $d" } else { r.code.clone() })
+    }
+    std.text.join(out, ", ")
+}
+
+pub fn wait(q: Request, env: Vec<str>, w: std.sys.SignalWatcher) -> Report
+    needs { std.sys.Process, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
+    fails { Stopped }
+{
+    let t = q.target.clone()
+    let started = std.sys.Clock.now()
+    let deadline = started + q.timeout
+    let caller = Caller { program: if t.forge is .GitHub { "gh" } else { "glab" }, host: t.host.clone(), env: env.clone(), deadline }
+    let is_commit = t.subject is .Commit(_)
+    let memory: Option<Memory> = q.since.clone()
+    let hold = Hold { started, since: started }
+    let people: Option<GlPeople> = .None
+    let merged: Option<Snapshot> = .None
+    let last = Report { outcome: "timeout", target: Place { forge: t.forge.name(), host: t.host.clone(), project: t.project.clone(), target: t.key() } }
+    if memory is .Some(m) {
+        last.head = .Some(m.head.clone())
+        last.cursor = .Some(encode_cursor(t, m))
+    }
+    let shown = ""
+    let failures: u64 = 0
+    let earlier: u64 = 0
+
+    loop {
+        let pause = if q.once { std.num.min(q.interval, RETRY_WAIT_NS) } else { q.interval }
+        match (try read(caller, t, merged, mut people, w)) {
+            .Err(.Cancelled) => {
+                last.outcome = "interrupted"
+                return last
+            }
+            .Err(.TimedOut) => {
+                failures += 1
+                if failures == ATTEMPTS && std.sys.Clock.now() < deadline { fail Stopped { why: "the forge client did not answer $ATTEMPTS times in a row" } }
+                note("the forge client did not answer in time", mut shown)
+            }
+            .Err(.RateLimited(why)) => {
+                pause = std.num.max(q.interval, RATE_WAIT_NS)
+                note("rate limited: $why", mut shown)
+            }
+            .Err(.Denied(why)) => fail Stopped { why }
+            .Err(.Fatal(why)) => fail Stopped { why }
+            .Err(.Transient(why)) => {
+                failures += 1
+                note("read $failures of $ATTEMPTS failed: $why", mut shown)
+                if failures == ATTEMPTS { fail Stopped { why } }
+            }
+            .Ok(snap) => {
+                failures = 0
+                let now = std.sys.Clock.now()
+                if merged is .None {
+                    if memory is .Some(m) {
+                        if m.viewer != snap.viewer { fail Stopped { why: "the cursor belongs to another signed-in user" } }
+                    } else {
+                        memory = .Some(advance(Memory { viewer: snap.viewer.clone(), head: snap.head.clone() }, snap))
+                        for a in snap.activity { if a.author != snap.viewer { earlier += 1 } }
+                    }
+                }
+                let .Some(m) = memory.clone() else { fail Stopped { why: "no baseline" } }
+                let verdict = if merged.is_some() || is_commit { decide_landed(snap) } else { decide(m, snap) }
+                let current = last.clone()
+                current.reasons = []
+                current.earlier_feedback = earlier
+                if merged is .None {
+                    current.url = .Some(snap.url.clone())
+                    current.head = .Some(snap.head.clone())
+                    current.unread = unread(m, snap)
+                    current.cursor = .Some(encode_cursor(t, m))
+                }
+                if snap.life is .Merged && snap.landed is .Some(sha) { current.landed = .Some(sha.clone()) }
+                let next = encode_cursor(t, advance(m, snap))
+                let landing = false
+                match verdict {
+                    .Closed => {
+                        current.outcome = "closed"
+                        current.cursor = .Some(next)
+                        return current
+                    }
+                    .Merged => {
+                        if snap.landed is .None {
+                            current.outcome = "attention"
+                            current.reasons = [reason("landed_revision_unknown", "", .Some(snap.url.clone()))]
+                            current.cursor = .Some(next)
+                            return current
+                        }
+                        if m.head != snap.head { current.previous = .Some(m.head.clone()) }
+                        merged = .Some(snap.clone())
+                        hold = Hold { started: now, since: now }
+                        note("merged; following the landed commit", mut shown)
+                        landing = true
+                    }
+                    .HeadChanged(previous) => {
+                        current.outcome = "head_changed"
+                        current.previous = .Some(previous)
+                        current.unread = []
+                        current.cursor = .Some(encode_cursor(t, Memory { head: snap.head.clone(), ..m.clone() }))
+                        return current
+                    }
+                    .Attention(reasons) => {
+                        current.outcome = "attention"
+                        current.reasons = reasons
+                        current.cursor = .Some(next)
+                        return current
+                    }
+                    .Waiting(reasons) => {
+                        note("waiting: ${names(reasons)}", mut shown)
+                        hold.signature = ""
+                        current.outcome = "pending"
+                        current.reasons = reasons
+                    }
+                    .Settled { blockers, bots, empty } => {
+                        let landed = merged.is_some() || is_commit
+                        let held = holds(mut hold, signature(snap), empty, bots.len() > 0, now, q.patience)
+                        if !held || q.once {
+                            current.reasons = blockers.clone()
+                            for b in bots { current.reasons.push(b.clone()) }
+                            if landed {
+                                current.outcome = if empty { "no_runs_observed" } else if blockers.len() > 0 { "runs_failed" } else { "runs_passed" }
+                            } else {
+                                if empty { current.reasons.push(reason("no_checks_observed", "", .None)) }
+                                current.outcome = if blockers.len() > 0 { "attention" } else if bots.len() > 0 && q.once { "pending" } else { "ready" }
+                            }
+                            if merged is .None { current.cursor = .Some(next) }
+                            return current
+                        }
+                        note(if empty { "no checks yet" } else if bots.len() > 0 { "settling: ${names(bots)}" } else { "checks finished; settling" }, mut shown)
+                        current.outcome = "pending"
+                        current.reasons = if bots.len() > 0 { bots } else { [reason("settling", "", .None)] }
+                    }
+                }
+                if merged is .Some(change) && landing { current.cursor = .Some(encode_cursor(t, advance(m, change))) }
+                last = current
+                if landing { continue }
+                if q.once { return last }
+            }
+        }
+        let wake = std.num.min(deadline, std.sys.Clock.now() + pause)
+        loop {
+            let at = std.sys.Clock.now()
+            if at >= wake { break }
+            let got = std.sys.Signals.wait(w, .Some(wake - at)) catch { _ => fail Stopped { why: "cannot wait for signals" } }
+            if got is .Some(_) {
+                last.outcome = "interrupted"
+                return last
+            }
+        }
+        if wake >= deadline {
+            last.outcome = "timeout"
+            return last
+        }
+    }
+}

@@ -1,0 +1,212 @@
+namespace gitship
+
+@derive(std.Json)
+struct GlUser { username: str, bot: Option<bool> }
+
+@derive(std.Json)
+struct GlMember { username: str, access_level: u64 }
+
+@derive(std.Json)
+struct GlPipeline {
+    id: u64
+    project_id: Option<u64>
+    sha: str
+    status: str
+    source: Option<str>
+    @std.Json(rename: "ref")
+    branch: Option<str>
+    web_url: Option<str>
+}
+
+@derive(std.Json)
+struct GlMerge {
+    state: str
+    draft: Option<bool>
+    web_url: str
+    sha: Option<str>
+    merge_commit_sha: Option<str>
+    squash_commit_sha: Option<str>
+    target_branch: str
+    detailed_merge_status: Option<str>
+    head_pipeline: Option<GlPipeline>
+}
+
+@derive(std.Json)
+struct GlCommit { id: str, parent_ids: Vec<str> = [], web_url: Option<str> }
+
+@derive(std.Json)
+struct GlJob { name: str, status: str, allow_failure: bool, web_url: Option<str> }
+
+@derive(std.Json)
+struct GlReviewer { user: GlUser, state: str }
+
+@derive(std.Json)
+struct GlNote {
+    id: u64
+    body: str
+    author: GlUser
+    created_at: str
+    system: bool
+    resolvable: Option<bool>
+    resolved: Option<bool>
+}
+
+@derive(std.Json)
+struct GlDiscussion { notes: Vec<GlNote> }
+
+pub struct GlPeople { viewer: str, insiders: Vec<str> }
+
+pub fn gitlab_state(status: str, optional: bool) -> State {
+    match status {
+        "success" | "skipped" => .Passed
+        "failed" | "canceled" | "canceling" => .Failed
+        "manual" => if optional { .Passed } else { .Manual }
+        _ => .Pending
+    }
+}
+
+pub fn gitlab_people(c: Caller, t: Target, w: std.sys.SignalWatcher) -> GlPeople
+    needs { std.sys.Process, std.sys.Clock, std.sys.Signals }
+    fails { ReadError }
+{
+    let me = c.get<GlUser>("user", w)?
+    let insiders: Vec<str> = []
+    match (try c.list<GlMember>("projects/${encoded(t.project)}/members/all", w)) {
+        .Ok(members) => { for m in members { if m.access_level >= 30 { insiders.push(m.username.clone()) } } }
+        .Err(.Denied(_)) => {}
+        .Err(e) => fail e
+    }
+    GlPeople { viewer: me.username, insiders }
+}
+
+priv fn is_bot(u: GlUser) -> bool { (u.bot ?? false) || is_bot_name(u.username) }
+
+priv fn is_review_note(body: str) -> bool {
+    let text = body.ascii_lower_str()
+    text.starts_with("approved") || text.starts_with("unapproved") || text.starts_with("requested changes")
+}
+
+pub fn gitlab_merge(c: Caller, t: Target, number: u64, people: GlPeople, w: std.sys.SignalWatcher) -> Snapshot
+    needs { std.sys.Process, std.sys.Clock, std.sys.Signals }
+    fails { ReadError }
+{
+    let project = "projects/${encoded(t.project)}"
+    let base = "$project/merge_requests/$number"
+    let mr = c.get<GlMerge>(base, w)?
+    let head: str = mr.sha.clone() ?? ""
+    if !is_sha(head) { fail .Transient("the merge request has no head SHA yet") }
+    let life: Life = match mr.state { "opened" => .Open, "merged" => .Merged, "locked" => .Open, _ => .Closed }
+    let snap = Snapshot { viewer: people.viewer.clone(), url: mr.web_url.clone(), life, head: head.clone(), base: mr.target_branch.clone() }
+    if life is .Merged {
+        let landed: str = mr.merge_commit_sha.clone() ?? (mr.squash_commit_sha.clone() ?? head)
+        snap.landed = .Some(landed)
+    }
+    if !(life is .Open) { return snap }
+    let link: Option<str> = .Some(mr.web_url.clone())
+    if mr.draft ?? false { snap.blockers.push(reason("draft", "", link)) }
+
+    let current = false
+    let running = false
+    if mr.head_pipeline is .Some(p) {
+        let ours = p.sha == head
+        let source = "$project"
+        if p.project_id is .Some(id) { source = "projects/$id" }
+        if !ours {
+            let made = c.get<GlCommit>("$source/repository/commits/${p.sha}", w)?
+            ours = made.parent_ids.contains(head)
+        }
+        if ours {
+            current = true
+            let state = gitlab_state(p.status, false)
+            running = state is .Pending
+            snap.checks.push(Check { name: "pipeline ${p.id}", sha: head.clone(), state, url: p.web_url.clone() })
+            for j in c.list<GlJob>("$source/pipelines/${p.id}/jobs", w)? {
+                let state = gitlab_state(j.status, j.allow_failure)
+                snap.checks.push(Check { name: j.name.clone(), sha: head.clone(), state, optional: j.allow_failure, url: j.web_url.clone() })
+            }
+        } else {
+            snap.waits.push(reason("pipeline_outdated", "pipeline ${p.id} ran for another revision", p.web_url))
+        }
+    } else {
+        match (try c.list<GlPipeline>("$base/pipelines", w)) {
+            .Ok(all) => {
+                for p in all {
+                    if p.sha == head {
+                        snap.waits.push(reason("pipeline_starting", "pipeline ${p.id}", p.web_url))
+                        break
+                    }
+                }
+            }
+            .Err(.Denied(_)) => { snap.required = .None }
+            .Err(e) => fail e
+        }
+    }
+
+    let status: str = mr.detailed_merge_status.clone() ?? "unknown"
+    let draft = mr.draft ?? false
+    match status {
+        "mergeable" => { snap.mergeable = true }
+        "unchecked" | "checking" | "preparing" | "approvals_syncing" => { snap.waits.push(reason("merge_state_computing", status, .None)) }
+        "ci_still_running" => { snap.waits.push(reason("pipeline_pending", "", link)) }
+        "ci_must_pass" if !current || running => { snap.waits.push(reason("pipeline_missing", "", link)) }
+        "draft_status" if draft => {}
+        "conflict" => { snap.blockers.push(reason("conflicts", "", link)) }
+        "need_rebase" => { snap.blockers.push(reason("behind_base", "", link)) }
+        "not_approved" => { snap.blockers.push(reason("review_required", "", link)) }
+        other => { snap.blockers.push(reason("merge_blocked", other, link)) }
+    }
+
+    for r in c.list<GlReviewer>("$base/reviewers", w)? {
+        match r.state {
+            "requested_changes" => { snap.blockers.push(reason("changes_requested", r.user.username, link)) }
+            "unreviewed" | "review_started" => {
+                if is_bot(r.user) { snap.bots.push(r.user.username.clone()) } else { snap.blockers.push(reason("review_requested", r.user.username, link)) }
+            }
+            _ => {}
+        }
+    }
+
+    let unresolved: u64 = 0
+    let thread_url: Option<str> = .None
+    for d in c.list<GlDiscussion>("$base/discussions", w)? {
+        let open = false
+        for n in d.notes {
+            let url: Option<str> = .Some("${mr.web_url}#note_${n.id}")
+            if (n.resolvable ?? false) && !(n.resolved ?? false) {
+                if !open { thread_url = url.clone() }
+                open = true
+            }
+            if n.system && !is_review_note(n.body) { continue }
+            let author: str = n.author.username.clone()
+            snap.activity.push(Activity { id: "${n.id}", at: instant(n.created_at)?, trusted: people.insiders.contains(author), author, url })
+        }
+        if open { unresolved += 1 }
+    }
+    if unresolved > 0 { snap.blockers.push(reason("unresolved_threads", "$unresolved", thread_url)) }
+    snap
+}
+
+pub fn gitlab_commit(c: Caller, t: Target, sha: str, branch: Option<str>, viewer: str, w: std.sys.SignalWatcher) -> Snapshot
+    needs { std.sys.Process, std.sys.Clock, std.sys.Signals }
+    fails { ReadError }
+{
+    let project = "projects/${encoded(t.project)}"
+    let commit = c.get<GlCommit>("$project/repository/commits/$sha", w)?
+    if commit.id != sha { fail .Transient("the forge returned another commit") }
+    let snap = Snapshot { viewer: viewer.clone(), url: commit.web_url.clone() ?? "", life: .Merged, head: sha.clone(), landed: .Some(sha.clone()) }
+    let query = "$project/pipelines?sha=$sha"
+    if branch is .Some(name) { query = "$query&ref=${encoded(name)}" }
+    let found: Vec<Latest> = []
+    for path in [query, "$query&source=parent_pipeline"] {
+        for p in c.list<GlPipeline>(path, w)? {
+            let source: str = p.source.clone() ?? ""
+            if p.sha != sha || source == "schedule" { continue }
+            if branch.is_some() && (source == "web" || source == "merge_request_event") { continue }
+            let key: str = if source == "parent_pipeline" { "child ${p.id}" } else { "$source\n${p.branch.clone() ?? ""}" }
+            let check = Check { name: "pipeline ${p.id}", sha: sha.clone(), state: gitlab_state(p.status, false), url: p.web_url.clone() }
+            keep_latest(mut found, Latest { key, id: p.id, check })
+        }
+    }
+    for f in found { snap.checks.push(f.check.clone()) }
+    snap
+}

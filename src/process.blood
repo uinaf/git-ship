@@ -1,0 +1,133 @@
+namespace gitship
+
+const SLICE_NS: u64 = 20_000_000
+const CALL_NS: u64 = 60_000_000_000
+const STDOUT_LIMIT: u64 = 16_777_216
+const STDERR_LIMIT: u64 = 8_192
+
+pub enum CallError {
+    Start { program: str }
+    Read
+    TooLarge
+    TimedOut
+    Cancelled
+    Exit { code: u8, message: str }
+}
+
+pub struct Output { code: u8, out: std.bytes.Bytes, err: std.bytes.Bytes }
+
+pub fn cancelled(w: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
+    match (try std.sys.Signals.try_recv(w)) {
+        .Ok(got) => got.is_some()
+        .Err(_) => true
+    }
+}
+
+priv fn collect(mut child: std.sys.IoChild, deadline: u64, w: std.sys.SignalWatcher) -> Output
+    needs { std.sys.Clock, std.sys.Signals }
+    fails { CallError }
+{
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    let eof = false
+    loop {
+        if cancelled(w) { fail .Cancelled }
+        if std.sys.Clock.now() >= deadline { fail .TimedOut }
+        let done = child.try_wait() catch { _ => fail CallError.Read }
+        let finished = false
+        if eof {
+            finished = done.is_some()
+            if !finished { let _ = child.wait_within(SLICE_NS) catch { _ => fail CallError.Read } }
+        } else {
+            match (try child.read_stdout_within(mut out, SLICE_NS)) {
+                .Ok(n) => { eof = n == 0 }
+                .Err(e) => {
+                    if !(e.kind is .TimedOut) { fail .Read }
+                    finished = done.is_some()
+                }
+            }
+        }
+        if out.len() > STDOUT_LIMIT { fail .TooLarge }
+        match (try child.read_stderr_within(mut chunk, 0)) {
+            .Ok(_) => {}
+            .Err(e) => { if !(e.kind is .TimedOut) { fail .Read } }
+        }
+        if err.len() < STDERR_LIMIT { err.push_bytes(chunk.view_of()) }
+        chunk.clear()
+        if finished {
+            let code: u8 = match done {
+                .Some(.Code(code)) => code
+                _ => 255
+            }
+            return Output { code, out, err }
+        }
+    }
+}
+
+pub fn plain(text: str, limit: u64) -> str {
+    let out = ""
+    for c in text.chars() {
+        if out.len() >= limit { break }
+        if c >= 32 && !(c >= 127 && c < 160) && !(c >= 0x202a && c <= 0x202e) && !(c >= 0x2066 && c <= 0x2069) {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out
+}
+
+priv fn message(err: std.bytes.Bytes) -> str {
+    for line in std.text.from_utf8_lossy(err.view_of()).lines() {
+        let text = plain(line.trim(), 300)
+        if !text.is_empty() && text != "ERROR" { return text }
+    }
+    "no message"
+}
+
+pub fn call(program: str, args: Vec<str>, env: Vec<str>, deadline: u64, w: std.sys.SignalWatcher) -> std.bytes.Bytes
+    needs { std.sys.Process, std.sys.Clock, std.sys.Signals }
+    fails { CallError }
+{
+    let command = std.sys.command(program)
+    command.args = args.clone()
+    command.env = .Some(env.clone())
+    let options = std.sys.SpawnOptions { stdin: .Null, ..std.sys.SpawnOptions.piped() }
+    let child = std.sys.spawn_io(command, options) catch { _ => fail CallError.Start(program.clone()) }
+    let result = try collect(mut child, std.num.min(deadline, std.sys.Clock.now() + CALL_NS), w)
+    child.abort()
+    match move result {
+        .Ok(got) => {
+            if got.code != 0 { fail .Exit { code: got.code, message: message(got.err) } }
+            got.out
+        }
+        .Err(e) => fail e
+    }
+}
+
+priv fn drops(key: str, value: str, host: str, owner: Option<str>) -> bool {
+    match key {
+        "GH_DEBUG" | "DEBUG" | "GH_REPO" | "GH_FORCE_TTY" | "CLICOLOR_FORCE" | "GLAB_DEBUG_HTTP" => true
+        "GITLAB_API_HOST" => value != host
+        "GH_ENTERPRISE_TOKEN" | "GITHUB_ENTERPRISE_TOKEN" | "GITLAB_TOKEN" | "GITLAB_ACCESS_TOKEN" | "OAUTH_TOKEN" => {
+            match owner { .Some(name) => name != host, .None => host != "gitlab.com" }
+        }
+        _ => false
+    }
+}
+
+pub fn child_env(entries: Vec<(str, str)>, t: Target) -> Vec<str> {
+    let owner: Option<str> = .None
+    for (key, value) in entries {
+        let names = if t.forge is .GitHub { key == "GH_HOST" } else { key == "GITLAB_HOST" || key == "GL_HOST" || key == "GITLAB_URI" }
+        if names && !value.is_empty() {
+            let bare = value.replace("https://", "").replace("http://", "").ascii_lower_str()
+            owner = .Some(if bare.ends_with("/") { bare[0..bare.len() - 1].clone() } else { bare })
+        }
+    }
+    let out: Vec<str> = ["GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GLAB_CHECK_UPDATE=false", "GLAB_NO_PROMPT=true", "GH_TELEMETRY=false", "GLAB_SEND_TELEMETRY=false", "NO_COLOR=1"]
+    for (key, value) in entries {
+        let fixed = key == "GH_PROMPT_DISABLED" || key == "GH_NO_UPDATE_NOTIFIER" || key == "GLAB_CHECK_UPDATE" || key == "GLAB_NO_PROMPT" || key == "GH_TELEMETRY" || key == "GLAB_SEND_TELEMETRY" || key == "NO_COLOR"
+        if !fixed && !drops(key, value, t.host, owner) { out.push("$key=$value") }
+    }
+    out
+}

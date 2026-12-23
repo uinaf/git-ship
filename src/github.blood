@@ -1,0 +1,465 @@
+namespace gitship
+
+const CONTEXTS: str = "pageInfo{hasNextPage endCursor} nodes{__typename ...on CheckRun{databaseId name status conclusion detailsUrl checkSuite{app{databaseId} branch{name} workflowRun{event workflow{databaseId}}}} ...on StatusContext{context state targetUrl}}"
+
+const AUTHORED: str = "id author{__typename login} authorAssociation"
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct GhPage { has_next_page: bool, end_cursor: Option<str> }
+
+@derive(std.Json)
+struct GhName { name: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct GhId { database_id: Option<u64> }
+
+@derive(std.Json)
+struct GhWorkflowRun { event: str, workflow: Option<GhId> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct GhSuite { app: Option<GhId>, branch: Option<GhName>, workflow_run: Option<GhWorkflowRun> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct GhContext {
+    database_id: Option<u64>
+    name: Option<str>
+    status: Option<str>
+    conclusion: Option<str>
+    details_url: Option<str>
+    check_suite: Option<GhSuite>
+    context: Option<str>
+    state: Option<str>
+    target_url: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct GhContexts { page_info: GhPage, nodes: Vec<GhContext> }
+
+@derive(std.Json)
+struct GhRollup { contexts: GhContexts }
+
+@derive(std.Json)
+struct GhOid { oid: str }
+
+@derive(std.Json)
+struct GhParents { nodes: Vec<GhOid> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct GhCommit { oid: str, url: Option<str>, parents: Option<GhParents>, status_check_rollup: Option<GhRollup> }
+
+@derive(std.Json)
+struct GhCommitNode { commit: GhCommit }
+
+@derive(std.Json)
+struct GhCommits { nodes: Vec<GhCommitNode> }
+
+@derive(std.Json)
+struct GhActor {
+    @std.Json(rename: "__typename")
+    kind: str
+    login: Option<str>
+    slug: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct GhRequest { requested_reviewer: Option<GhActor> }
+
+@derive(std.Json)
+struct GhRequests { nodes: Vec<GhRequest> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct GhPost {
+    id: str
+    author: Option<GhActor>
+    author_association: str
+    state: Option<str>
+    published_at: Option<str>
+    submitted_at: Option<str>
+    url: Option<str>
+    commit: Option<GhOid>
+}
+
+@derive(std.Json)
+struct GhPosts { nodes: Vec<GhPost> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct GhThread { is_resolved: bool, comments: GhPosts }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct GhThreads { page_info: GhPage, nodes: Vec<GhThread> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct GhPull {
+    url: str
+    state: str
+    is_draft: bool
+    merge_state_status: str
+    review_decision: Option<str>
+    head_ref_oid: str
+    base_ref_name: str
+    merge_commit: Option<GhOid>
+    potential_merge_commit: Option<GhCommit>
+    commits: GhCommits
+    review_requests: GhRequests
+    reviews: GhPosts
+    latest_opinionated_reviews: GhPosts
+    comments: GhPosts
+    review_threads: GhThreads
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct GhRepository { pull_request: Option<GhPull>, object: Option<GhCommit> }
+
+@derive(std.Json)
+struct GhData { viewer: GhActor, repository: Option<GhRepository> }
+
+@derive(std.Json)
+struct GhResponse { data: GhData }
+
+@derive(std.Json)
+struct GhPinned { context: str, integration_id: Option<i64>, app_id: Option<i64> }
+
+@derive(std.Json)
+struct GhRuleParameters { required_status_checks: Vec<GhPinned> = [] }
+
+@derive(std.Json)
+struct GhRule {
+    @std.Json(rename: "type")
+    kind: str
+    parameters: Option<GhRuleParameters>
+}
+
+@derive(std.Json)
+struct GhClassicChecks { enforcement_level: str, checks: Vec<GhPinned> = [] }
+
+@derive(std.Json)
+struct GhProtection { required_status_checks: Option<GhClassicChecks> }
+
+@derive(std.Json)
+struct GhBranch { protection: Option<GhProtection> }
+
+@derive(std.Json)
+struct GhRun {
+    id: u64
+    name: Option<str>
+    event: str
+    status: str
+    conclusion: Option<str>
+    html_url: str
+    workflow_id: u64
+    head_branch: Option<str>
+}
+
+@derive(std.Json)
+struct GhRuns { workflow_runs: Vec<GhRun> }
+
+pub fn github_state(status: str, conclusion: Option<str>) -> State {
+    if status.ascii_lower_str() != "completed" { return .Pending }
+    match conclusion {
+        .Some(text) => {
+            let c = text.ascii_lower_str()
+            if c == "success" || c == "neutral" || c == "skipped" {
+                .Passed
+            } else if c == "action_required" {
+                .Manual
+            } else {
+                .Failed
+            }
+        }
+        .None => .Pending
+    }
+}
+
+pub struct Latest { key: str, id: u64, check: Check }
+
+pub fn keep_latest(mut found: Vec<Latest>, move next: Latest) {
+    for i in 0..found.len() {
+        if found[i].key == next.key {
+            if next.id > found[i].id { found[i] = next }
+            return
+        }
+    }
+    found.push(next)
+}
+
+priv fn add_contexts(mut found: Vec<Latest>, nodes: Vec<GhContext>, sha: str, landed: Option<bool>) {
+    for n in nodes {
+        if n.context is .Some(context) {
+            let state: State = match n.state {
+                .Some("SUCCESS") => .Passed
+                .Some("PENDING") | .Some("EXPECTED") => .Pending
+                _ => .Failed
+            }
+            let check = Check { name: context.clone(), sha: sha.clone(), state, url: n.target_url.clone() }
+            keep_latest(mut found, Latest { key: "status\n$sha\n$context", id: 0, check })
+            continue
+        }
+        let name: str = n.name.clone() ?? ""
+        let app: Option<u64> = .None
+        let event = ""
+        let workflow: u64 = 0
+        let branch = ""
+        if n.check_suite is .Some(suite) {
+            if suite.app is .Some(a) { app = a.database_id }
+            if suite.branch is .Some(b) { branch = b.name.clone() }
+            if suite.workflow_run is .Some(run) {
+                event = run.event.clone()
+                if run.workflow is .Some(wf) { workflow = wf.database_id ?? 0 }
+            }
+        }
+        if landed.is_some() && !event.is_empty() { continue }
+        let check = Check {
+            name: name.clone()
+            sha: sha.clone()
+            state: github_state(n.status.clone() ?? "", n.conclusion)
+            producer: app
+            eligible: event != "workflow_dispatch" && event != "schedule"
+            url: n.details_url.clone()
+        }
+        let key = "run\n$sha\n${app ?? 0}\n$workflow\n$event\n$branch\n$name"
+        keep_latest(mut found, Latest { key, id: n.database_id ?? 0, check })
+    }
+}
+
+priv fn trusted(p: GhPost) -> bool {
+    let bot = if p.author is .Some(a) { a.kind == "Bot" } else { false }
+    bot || p.author_association == "OWNER" || p.author_association == "MEMBER" || p.author_association == "COLLABORATOR"
+}
+
+priv fn login(a: Option<GhActor>) -> str {
+    match a {
+        .Some(actor) => actor.login.clone() ?? (actor.slug.clone() ?? "ghost")
+        .None => "ghost"
+    }
+}
+
+priv fn add_posts(mut activity: Vec<Activity>, posts: Vec<GhPost>) fails { ReadError } {
+    for p in posts {
+        if p.state is .Some("PENDING") { continue }
+        let at: str = p.submitted_at.clone() ?? (p.published_at.clone() ?? "")
+        if at.is_empty() { continue }
+        activity.push(Activity { id: p.id.clone(), at: instant(at)?, author: login(p.author), trusted: trusted(p), url: p.url.clone() })
+    }
+}
+
+priv fn pinned(id: Option<i64>) -> Option<u64> {
+    match id { .Some(n) => if n > 0 { .Some(n.to_u64()) } else { .None }, .None => .None }
+}
+
+priv fn github_rules(c: Caller, t: Target, base: str, w: std.sys.SignalWatcher) -> Vec<Rule>
+    needs { std.sys.Process, std.sys.Clock, std.sys.Signals }
+    fails { ReadError }
+{
+    let rules: Vec<Rule> = []
+    let branch = encoded(base)
+    for r in c.list<GhRule>("repos/${t.project}/rules/branches/$branch", w)? {
+        if r.kind != "required_status_checks" { continue }
+        if r.parameters is .Some(p) {
+            for need in p.required_status_checks {
+                rules.push(Rule { name: need.context.clone(), producer: pinned(need.integration_id) })
+            }
+        }
+    }
+    let got = c.get<GhBranch>("repos/${t.project}/branches/$branch", w)?
+    if got.protection is .Some(protection) {
+        if protection.required_status_checks is .Some(classic) {
+            if classic.enforcement_level != "off" {
+                for need in classic.checks { rules.push(Rule { name: need.context.clone(), producer: pinned(need.app_id) }) }
+            }
+        }
+    }
+    rules
+}
+
+priv fn graphql(c: Caller, t: Target, query: str, vars: Vec<str>, w: std.sys.SignalWatcher) -> GhData
+    needs { std.sys.Process, std.sys.Clock, std.sys.Signals }
+    fails { ReadError }
+{
+    let slash = t.project.find("/") ?? 0
+    let owner: str = t.project[0..slash].clone()
+    let repo: str = t.project[slash + 1..t.project.len()].clone()
+    let args: Vec<str> = ["graphql", "-f", "query=$query", "-f", "owner=$owner", "-f", "repo=$repo"]
+    for v in vars {
+        args.push(if v.starts_with("number=") { "-F" } else { "-f" })
+        args.push(v.clone())
+    }
+    let response = decode<GhResponse>(c.api(args, w)?)?
+    response.data
+}
+
+priv fn pull_blockers(p: GhPull, head: str) -> Vec<Reason> {
+    let out: Vec<Reason> = []
+    let link: Option<str> = .Some(p.url.clone())
+    if p.is_draft { out.push(reason("draft", "", link)) }
+    let asked = false
+    let current = false
+    for r in p.latest_opinionated_reviews.nodes {
+        if !trusted(r) { continue }
+        if r.state is .Some("CHANGES_REQUESTED") {
+            asked = true
+            out.push(reason("changes_requested", login(r.author), r.url))
+        }
+        if r.state is .Some("APPROVED") {
+            if r.commit is .Some(c) { if c.oid == head { current = true } }
+        }
+    }
+    match p.review_decision {
+        .Some("CHANGES_REQUESTED") => { if !asked { out.push(reason("changes_requested", "", link)) } }
+        .Some("REVIEW_REQUIRED") => { out.push(reason("review_required", "", link)) }
+        .Some("APPROVED") => { if !current { out.push(reason("approval_outdated", "no approval names the current head", link)) } }
+        _ => {}
+    }
+    for r in p.review_requests.nodes {
+        if r.requested_reviewer is .Some(a) {
+            if a.kind != "Bot" { out.push(reason("review_requested", login(.Some(a.clone())), link)) }
+        }
+    }
+    match p.merge_state_status {
+        "CLEAN" | "HAS_HOOKS" | "UNSTABLE" | "UNKNOWN" | "DRAFT" => {}
+        "DIRTY" => { out.push(reason("conflicts", "", link)) }
+        "BLOCKED" => { if out.is_empty() { out.push(reason("merge_blocked", "repository rules", link)) } }
+        "BEHIND" => { out.push(reason("behind_base", "", link)) }
+        other => { out.push(reason("merge_blocked", other, link)) }
+    }
+    out
+}
+
+pub fn github_pull(c: Caller, t: Target, number: u64, w: std.sys.SignalWatcher) -> Snapshot
+    needs { std.sys.Process, std.sys.Clock, std.sys.Signals }
+    fails { ReadError }
+{
+    let query = """
+query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:String){viewer{__typename login} repository(owner:$$owner,name:$$repo){pullRequest(number:$$number){url state isDraft mergeStateStatus reviewDecision headRefOid baseRefName mergeCommit{oid} potentialMergeCommit{oid parents(first:2){nodes{oid}} statusCheckRollup{contexts(first:100){@CONTEXTS}}} commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100,after:$$checks){@CONTEXTS}}}}} reviewRequests(first:100){nodes{requestedReviewer{__typename ...on User{login} ...on Bot{login} ...on Team{slug} ...on Mannequin{login}}}} reviews(last:100){nodes{@AUTHORED state submittedAt url}} latestOpinionatedReviews(first:100){nodes{@AUTHORED state url commit{oid}}} comments(last:100){nodes{@AUTHORED publishedAt url}} reviewThreads(first:100,after:$$threads){pageInfo{hasNextPage endCursor} nodes{isResolved comments(last:50){nodes{@AUTHORED publishedAt url}}}}}}}
+"""
+    query = query.replace("@CONTEXTS", CONTEXTS).replace("@AUTHORED", AUTHORED).trim()
+    let checks: Vec<Latest> = []
+    let activity: Vec<Activity> = []
+    let unresolved: u64 = 0
+    let thread_url: Option<str> = .None
+    let checks_after = ""
+    let threads_after = ""
+    let head = ""
+    let required_known = true
+    for _page in 0..PAGE_LIMIT {
+        let vars: Vec<str> = ["number=$number"]
+        if !checks_after.is_empty() { vars.push("checks=$checks_after") }
+        if !threads_after.is_empty() { vars.push("threads=$threads_after") }
+        let data = graphql(c, t, query, vars, w)?
+        let .Some(repository) = data.repository else { fail .Denied("the repository is not visible") }
+        let .Some(p) = repository.pull_request else { fail .Denied("the pull request is not visible") }
+        let first = head.is_empty()
+        if first { head = p.head_ref_oid.clone() }
+        if !is_sha(head) { fail .Transient("the forge returned an unusable head SHA") }
+        if head != p.head_ref_oid { fail .Transient("the head moved while reading") }
+        let more = false
+        for node in p.commits.nodes {
+            if node.commit.oid != head { fail .Transient("the head moved while reading") }
+            if node.commit.status_check_rollup is .Some(rollup) {
+                add_contexts(mut checks, rollup.contexts.nodes, head, .None)
+                if rollup.contexts.page_info.end_cursor is .Some(cursor) { checks_after = cursor.clone() }
+                more = rollup.contexts.page_info.has_next_page
+            }
+        }
+        for thread in p.review_threads.nodes {
+            add_posts(mut activity, thread.comments.nodes)?
+            if !thread.is_resolved {
+                unresolved += 1
+                if thread.comments.nodes.len() > 0 { thread_url = thread.comments.nodes[0].url.clone() }
+            }
+        }
+        if p.review_threads.page_info.end_cursor is .Some(cursor) { threads_after = cursor.clone() }
+        if first {
+            add_posts(mut activity, p.reviews.nodes)?
+            add_posts(mut activity, p.comments.nodes)?
+            if p.potential_merge_commit is .Some(merge) {
+                let ours = false
+                if merge.parents is .Some(parents) { for o in parents.nodes { if o.oid == head { ours = true } } }
+                if ours && merge.status_check_rollup is .Some(rollup) {
+                    let on_merge: Vec<Latest> = []
+                    add_contexts(mut on_merge, rollup.contexts.nodes, merge.oid, .None)
+                    for found in move on_merge {
+                        found.check.sha = head.clone()
+                        checks.push(found)
+                    }
+                    if rollup.contexts.page_info.has_next_page { required_known = false }
+                }
+            }
+        }
+        if more || p.review_threads.page_info.has_next_page { continue }
+
+        let life: Life = match p.state { "OPEN" => .Open, "MERGED" => .Merged, _ => .Closed }
+        let landed: Option<str> = if p.merge_commit is .Some(m) { .Some(m.oid.clone()) } else { .None }
+        let snap = Snapshot { viewer: login(.Some(data.viewer.clone())), url: p.url.clone(), life, head: head.clone(), base: p.base_ref_name.clone(), landed, activity }
+        for found in checks { snap.checks.push(found.check.clone()) }
+        if !(life is .Open) { return snap }
+        snap.mergeable = p.merge_state_status == "CLEAN" || p.merge_state_status == "HAS_HOOKS" || p.merge_state_status == "UNSTABLE"
+        snap.blockers = pull_blockers(p, head)
+        if unresolved > 0 { snap.blockers.push(reason("unresolved_threads", "$unresolved", thread_url)) }
+        if p.merge_state_status == "UNKNOWN" { snap.waits.push(reason("merge_state_computing", "", .None)) }
+        for r in p.review_requests.nodes {
+            if r.requested_reviewer is .Some(a) { if a.kind == "Bot" { snap.bots.push(login(.Some(a.clone()))) } }
+        }
+        snap.required = match (try github_rules(c, t, p.base_ref_name, w)) {
+            .Ok(rules) => if required_known { .Some(rules.clone()) } else { .None }
+            .Err(.Denied(_)) => .None
+            .Err(e) => fail e
+        }
+        return snap
+    }
+    fail .Fatal("the pull request has more checks or threads than git-ship reads")
+}
+
+pub fn github_commit(c: Caller, t: Target, sha: str, landed: bool, w: std.sys.SignalWatcher) -> Snapshot
+    needs { std.sys.Process, std.sys.Clock, std.sys.Signals }
+    fails { ReadError }
+{
+    let query = """
+query($$owner:String!,$$repo:String!,$$sha:GitObjectID!,$$checks:String){viewer{__typename login} repository(owner:$$owner,name:$$repo){object(oid:$$sha){...on Commit{oid url statusCheckRollup{contexts(first:100,after:$$checks){@CONTEXTS}}}}}}
+"""
+    query = query.replace("@CONTEXTS", CONTEXTS).trim()
+    let found: Vec<Latest> = []
+    for page in 1..=PAGE_LIMIT {
+        let runs = c.get<GhRuns>("repos/${t.project}/actions/runs?head_sha=$sha&per_page=$PAGE_SIZE&page=$page", w)?
+        for r in runs.workflow_runs {
+            if r.event == "schedule" { continue }
+            if landed && (r.event == "workflow_dispatch" || r.event == "pull_request" || r.event == "pull_request_target") { continue }
+            let check = Check { name: r.name.clone() ?? "workflow ${r.workflow_id}", sha: sha.clone(), state: github_state(r.status, r.conclusion), url: .Some(r.html_url.clone()) }
+            let key = "${r.workflow_id}\n${r.event}\n${r.head_branch.clone() ?? ""}"
+            keep_latest(mut found, Latest { key, id: r.id, check })
+        }
+        if runs.workflow_runs.len() < PAGE_SIZE { break }
+        if page == PAGE_LIMIT { fail .Fatal("the commit has more runs than git-ship reads") }
+    }
+    let after = ""
+    for _page in 0..PAGE_LIMIT {
+        let vars: Vec<str> = ["sha=$sha"]
+        if !after.is_empty() { vars.push("checks=$after") }
+        let data = graphql(c, t, query, vars, w)?
+        let .Some(repository) = data.repository else { fail .Denied("the repository is not visible") }
+        let .Some(commit) = repository.object else { fail .Denied("the commit is not visible") }
+        if commit.oid != sha { fail .Transient("the forge returned another commit") }
+        let more = false
+        if commit.status_check_rollup is .Some(rollup) {
+            add_contexts(mut found, rollup.contexts.nodes, sha, .Some(landed))
+            if rollup.contexts.page_info.end_cursor is .Some(cursor) { after = cursor.clone() }
+            more = rollup.contexts.page_info.has_next_page
+        }
+        if more { continue }
+        let snap = Snapshot { viewer: login(.Some(data.viewer.clone())), url: commit.url.clone() ?? "", life: .Merged, head: sha.clone(), landed: .Some(sha.clone()) }
+        for f in found { snap.checks.push(f.check.clone()) }
+        return snap
+    }
+    fail .Fatal("the commit has more checks than git-ship reads")
+}

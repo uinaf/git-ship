@@ -1,0 +1,62 @@
+namespace gitship
+
+const OVERLAP_NS: i64 = 60_000_000_000
+
+pub struct Memory {
+    pub viewer: str
+    pub head: str
+    pub mark: i64 = 0
+    pub seen: Vec<str> = []
+}
+
+@derive(std.Json)
+struct Wire {
+    forge: str
+    host: str
+    project: str
+    target: str
+    viewer: str
+    head: str
+    mark: i64
+    seen: Vec<str>
+}
+
+pub fn encode_cursor(t: Target, m: Memory) -> str {
+    let wire = Wire {
+        forge: t.forge.name()
+        host: t.host.clone()
+        project: t.project.clone()
+        target: t.key()
+        viewer: m.viewer.clone()
+        head: m.head.clone()
+        mark: m.mark
+        seen: m.seen.clone()
+    }
+    let text = std.json.encode(wire)
+    "v1.${std.enc.base64_str(text, .UrlNoPad)}"
+}
+
+pub fn parse_cursor(text: str, t: Target) -> Memory fails { Usage } {
+    if !text.starts_with("v1.") { fail Usage { why: "the cursor has an unknown version" } }
+    let body: str = text[3..text.len()].clone()
+    let raw = std.enc.base64_decode_vec(body, .UrlNoPad) catch { _ => fail Usage { why: "the cursor is malformed" } }
+    let wire = std.json.decode_bytes<Wire>(raw) catch { _ => fail Usage { why: "the cursor is malformed" } }
+    if wire.forge != t.forge.name() || wire.host != t.host || wire.project != t.project || wire.target != t.key() {
+        fail Usage { why: "the cursor belongs to another target" }
+    }
+    if !is_sha(wire.head) || wire.viewer.is_empty() || wire.mark < 0 { fail Usage { why: "the cursor is malformed" } }
+    Memory { viewer: wire.viewer, head: wire.head, mark: wire.mark, seen: wire.seen }
+}
+
+pub fn advance(m: Memory, snap: Snapshot) -> Memory {
+    let mark = m.mark
+    for a in snap.activity { if a.at > mark { mark = a.at } }
+    let seen: Vec<str> = []
+    for a in snap.activity { if a.at + OVERLAP_NS >= mark { seen.push(a.id.clone()) } }
+    for id in m.seen { if m.mark + OVERLAP_NS >= mark && !seen.contains(id) { seen.push(id.clone()) } }
+    Memory { viewer: snap.viewer.clone(), head: snap.head.clone(), mark, seen }
+}
+
+pub fn is_news(m: Memory, a: Activity, viewer: str) -> bool {
+    a.author != viewer && a.at + OVERLAP_NS >= m.mark && !m.seen.contains(a.id)
+}

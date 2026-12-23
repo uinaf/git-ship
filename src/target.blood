@@ -1,0 +1,93 @@
+namespace gitship
+
+@derive(Copy, Eq)
+pub enum Forge { GitHub, GitLab }
+
+@derive(Eq)
+pub enum Subject {
+    Change { number: u64 }
+    Commit { sha: str }
+}
+
+@derive(Eq)
+pub struct Target {
+    pub forge: Forge
+    pub host: str
+    pub project: str
+    pub subject: Subject
+}
+
+pub struct Usage { why: str }
+
+pub fn Forge.name(f: Forge) -> str {
+    match f { .GitHub => "github", .GitLab => "gitlab" }
+}
+
+pub fn Target.key(t: Target) -> str {
+    match t.subject {
+        .Change(number) => "$number"
+        .Commit(sha) => sha.clone()
+    }
+}
+
+pub fn is_sha(s: str) -> bool {
+    if s.len() != 40 && s.len() != 64 { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    true
+}
+
+priv fn is_word(s: str) -> bool {
+    if s.is_empty() || s == "." || s == ".." || s.byte(0) == '-' { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let plain = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        if !(plain || c == '-' || c == '_' || c == '.') { return false }
+    }
+    true
+}
+
+priv fn subject(kind: str, value: str) -> Subject fails { Usage } {
+    if kind == "commit" {
+        if !is_sha(value) { fail Usage { why: "a commit URL needs the full SHA" } }
+        return .Commit(value.clone())
+    }
+    let number = std.num.parse_u64(value) catch { _ => 0 }
+    if number == 0 { fail Usage { why: "the URL has no pull or merge request number" } }
+    .Change(number)
+}
+
+pub fn parse_target(url: str) -> Target fails { Usage } {
+    let rest: str = if url.starts_with("https://") {
+        url[8..url.len()].clone()
+    } else if url.starts_with("http://") {
+        url[7..url.len()].clone()
+    } else {
+        fail Usage { why: "want a pull request, merge request or commit URL" }
+    }
+    let end = std.num.min(rest.find("?") ?? rest.len(), rest.find("#") ?? rest.len())
+    let path: str = rest[0..end].clone()
+    let parts = path.split("/")
+    let host = parts[0].ascii_lower_str()
+    if host.contains(":") { fail Usage { why: "gh and glab don't accept a host with a port" } }
+    if !is_word(host) { fail Usage { why: "the URL has no usable host" } }
+    let dash: Option<u64> = .None
+    for i in 1..parts.len() {
+        if parts[i] == "-" && dash is .None { dash = .Some(i) }
+    }
+    let forge: Forge = if dash.is_some() { .GitLab } else { .GitHub }
+    let at: u64 = dash.unwrap_or(3)
+    let kind: u64 = if forge is .GitLab { at + 1 } else { at }
+    if at < 3 || parts.len() < kind + 2 { fail Usage { why: "want a pull request, merge request or commit URL" } }
+    let known = parts[kind] == "commit" || (if forge is .GitLab { parts[kind] == "merge_requests" } else { parts[kind] == "pull" })
+    if !known { fail Usage { why: "want a pull request, merge request or commit URL" } }
+    let names: Vec<str> = []
+    for i in 1..at {
+        if !is_word(parts[i]) { fail Usage { why: "the URL has an unusable project path" } }
+        names.push(parts[i].clone())
+    }
+    if host == "www.github.com" { host = "github.com" }
+    Target { forge, host, project: std.text.join(names, "/"), subject: subject(parts[kind], parts[kind + 1])? }
+}

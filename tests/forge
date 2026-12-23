@@ -1,0 +1,64 @@
+#!/usr/bin/env -S python3 -I
+import json, os, signal, subprocess, sys, time, urllib.parse
+d, tool, argv = os.environ["LAB_DIR"], os.path.basename(sys.argv[0]), sys.argv[1:]
+lab = json.load(open(d + "/lab.json"))
+
+
+def note(name, text):
+    with open(f"{d}/{name}", "a") as f:
+        f.write(text + "\n")
+
+
+def refuse(why):
+    note("refused", f"{tool}: {why}: {argv}")
+    sys.exit(97)
+
+
+note("pids", str(os.getpid()))
+note("env", json.dumps({k: os.environ[k] for k in os.environ if "TOKEN" in k or k in ("GITLAB_API_HOST", "GH_DEBUG", "GH_REPO", "GH_PROMPT_DISABLED")}))
+if argv[:3] != ["api", "--hostname", lab["host"]]:
+    refuse("wrong host")
+rest = argv[3:]
+if tool == "gh" and rest[0] == "graphql":
+    fields = {}
+    for flag, pair in zip(rest[1::2], rest[2::2]):
+        if flag not in ("-f", "-F"):
+            refuse("unknown flag")
+        key, value = pair.split("=", 1)
+        fields[key] = value
+    if not fields["query"].startswith("query(") or "mutation" in fields["query"]:
+        refuse("not a query")
+    kind = "pull" if "number" in fields else "commit"
+    key = f"graphql:{kind}:{fields['owner']}/{fields['repo']}:{fields.get('number') or fields.get('sha')}"
+    if fields.get("checks"):
+        key += ":checks=" + fields["checks"]
+    if fields.get("threads"):
+        key += ":threads=" + fields["threads"]
+else:
+    if len(rest) != 1 or rest[0].startswith("-"):
+        refuse("only plain reads are allowed")
+    key = urllib.parse.unquote(rest[0]).replace("per_page=100&", "")
+    if key.endswith(("?page=1", "&page=1")):
+        key = key[:-7]
+
+steps = lab["steps"]
+log = d + "/ticks"
+n = os.path.getsize(log) if os.path.exists(log) else 0
+if key in lab["ticks"]:
+    open(log, "a").write(".")
+    n += 1
+step = steps[min(max(n, 1), len(steps)) - 1]
+if key not in step:
+    refuse(f"no route for {key}")
+note("calls", key)
+r = step[key]
+if isinstance(r, dict) and "_exit" in r:
+    if r.get("_hang"):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        note("pids", str(subprocess.Popen(["/bin/sleep", "300"], stdin=subprocess.DEVNULL).pid))
+        note("hanging", "1")
+        time.sleep(300)
+    sys.stderr.write(r.get("_err", ""))
+    sys.stdout.write(r.get("_out", ""))
+    sys.exit(r["_exit"])
+print(json.dumps(r))

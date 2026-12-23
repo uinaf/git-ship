@@ -1,0 +1,154 @@
+namespace gitship
+
+const VERSION: str = "0.1.0"
+
+const USAGE: str = """
+git-ship watches one pull request, merge request or commit. It never writes to the forge.
+
+  git ship watch <url> [--since <cursor>]   wait until something needs you
+  git ship status <url>                     read it once
+  git ship skill                            print the agent skill
+
+Options
+  --json             print one JSON object
+  --since <cursor>   continue from an earlier report
+  --timeout <time>   stop waiting after this long (30m)
+  --interval <time>  time between reads (30s)
+  --settle <time>    how long finished checks must stay unchanged (1m)
+  --appear <time>    how long to wait for a first check (2m)
+  --bot-wait <time>  how long to wait for a requested bot review (5m)
+
+Exit codes
+  0    ready, runs_passed, no_runs_observed
+  1    attention, head_changed, closed, runs_failed
+  2    usage or forge client error
+  3    timeout, pending
+  130  interrupted
+
+git-ship uses the accounts you signed in to with gh and glab.
+"""
+
+pub fn parse_time(text: str) -> u64 fails { Usage } {
+    let bad = "want a time such as 90s, 30m or 2h"
+    if text.len() < 2 { fail Usage { why: bad } }
+    let millis = text.ends_with("ms")
+    let cut = text.len() - (if millis { 2 } else { 1 })
+    let unit: u64 = if millis { 1_000_000 } else {
+        match text.byte(text.len() - 1) {
+            's' => 1_000_000_000
+            'm' => 60_000_000_000
+            'h' => 3_600_000_000_000
+            _ => 0
+        }
+    }
+    let digits: str = text[0..cut].clone()
+    let n = std.num.parse_u64(digits) catch { _ => fail Usage { why: bad } }
+    if unit == 0 || n > 604_800_000 || n * unit > 604_800_000_000_000 { fail Usage { why: bad } }
+    n * unit
+}
+
+pub struct Options { request: Request, json: bool }
+
+pub fn parse_options(argv: Vec<str>) -> Options fails { Usage } {
+    let once = argv[0] == "status"
+    let url: Option<str> = .None
+    let since: Option<str> = .None
+    let json = false
+    let timeout: u64 = if once { 120_000_000_000 } else { 1_800_000_000_000 }
+    let interval: u64 = 30_000_000_000
+    let patience = Patience {}
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg: str = argv[i].clone()
+        i += 1
+        if arg == "--json" {
+            json = true
+            continue
+        }
+        if !arg.starts_with("-") {
+            if url.is_some() { fail Usage { why: "want one URL" } }
+            url = .Some(arg)
+            continue
+        }
+        if i >= argv.len() { fail Usage { why: "$arg needs a value" } }
+        let value: str = argv[i].clone()
+        i += 1
+        match arg {
+            "--since" => { since = .Some(value) }
+            "--timeout" => { timeout = parse_time(value)? }
+            "--interval" => { interval = parse_time(value)? }
+            "--settle" => { patience.settle = parse_time(value)? }
+            "--appear" => { patience.appear = parse_time(value)? }
+            "--bot-wait" => { patience.bots = parse_time(value)? }
+            other => { fail Usage { why: "unknown option $other" } }
+        }
+    }
+    let .Some(text) = url else { fail Usage { why: "want a pull request, merge request or commit URL" } }
+    if interval == 0 || timeout == 0 { fail Usage { why: "--interval and --timeout must be more than zero" } }
+    let target = parse_target(text)?
+    let memory: Option<Memory> = .None
+    if since is .Some(cursor) { memory = .Some(parse_cursor(cursor, target)?) }
+    Options { request: Request { target, since: memory, once, timeout, interval, patience }, json }
+}
+
+priv fn line(mut out: str, label: str, r: Reason) {
+    let text = r.code.replace("_", " ")
+    if r.detail is .Some(d) { text = "$text: ${plain(d, 200)}" }
+    out.push("$label$text\n")
+    if r.url is .Some(url) { out.push("    ${plain(url, 400)}\n") }
+}
+
+pub fn describe(r: Report) -> str {
+    let mark = if r.target.target.len() >= 40 { "@" } else if r.target.forge == "gitlab" { "!" } else { "#" }
+    let out = "${r.outcome.replace("_", " ")}  ${r.target.project}$mark${r.target.target}\n"
+    if r.url is .Some(url) { if !url.is_empty() { out.push("${plain(url, 400)}\n") } }
+    if r.previous is .Some(sha) { out.push("previous  $sha\n") }
+    if r.head is .Some(sha) { out.push("head      $sha\n") }
+    if r.landed is .Some(sha) { out.push("landed    $sha\n") }
+    for x in r.reasons { line(mut out, "  - ", x) }
+    for x in r.unread { line(mut out, "  - ", x) }
+    if r.earlier_feedback > 0 { out.push("  - ${r.earlier_feedback} earlier comments or reviews not listed\n") }
+    if r.cursor is .Some(cursor) { out.push("resume    --since $cursor\n") }
+    out
+}
+
+priv fn go(argv: Vec<str>) -> u8 needs { std.sys.Host } fails { Usage, Stopped, std.sys.IoError } {
+    let first: str = if argv.len() > 0 { argv[0].clone() } else { "help" }
+    match first {
+        "watch" | "status" => {}
+        "skill" => {
+            std.sys.Stdio.write_out("${SKILL.trim()}\n")?
+            return 0
+        }
+        "help" | "--help" | "-h" => {
+            std.sys.Stdio.write_out("${USAGE.trim()}\n")?
+            return if argv.len() > 0 { 0 } else { 2 }
+        }
+        "--version" | "version" => {
+            std.sys.Stdio.write_out("git-ship $VERSION\n")?
+            return 0
+        }
+        other => { fail Usage { why: "unknown command $other" } }
+    }
+    let options = parse_options(argv)?
+    let env = child_env(std.sys.Env.vars(), options.request.target)
+    let w = std.sys.Signals.open([.Int, .Term])?
+    let result = try wait(options.request, env, w)
+    w.close()?
+    match move result {
+        .Ok(report) => {
+            let text = if options.json { "${std.json.encode(report)}\n" } else { describe(report) }
+            std.sys.Stdio.write_out(text)?
+            exit_code(report.outcome)
+        }
+        .Err(e) => fail e
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try { go(std.os.args())? } catch {
+        Usage { why } => { std.sys.Stdio.eprintln("git-ship: $why (see git ship --help)"); 2 }
+        Stopped { why } => { std.sys.Stdio.eprintln("git-ship: ${plain(why, 400)}"); 2 }
+        std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("git-ship: io error $path"); 2 }
+    }
+}
