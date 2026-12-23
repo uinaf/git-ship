@@ -324,7 +324,7 @@ def gh_blockers():
              latestOpinionatedReviews={"nodes": [post("r", state="CHANGES_REQUESTED", commit={"oid": A})]},
              reviewRequests={"nodes": [{"requestedReviewer": {"__typename": "Team", "slug": "core"}}]})
     GH.run([gh(p)]).expect(1, "attention", ["draft", "changes_requested", "review_requested"])
-    GH.run([gh(pull(A, [run()], mergeStateStatus="BLOCKED"))]).expect(1, "attention", ["merge_blocked"])
+    GH.run([gh(pull(A, [run()], mergeStateStatus="BLOCKED"))]).expect(1, "attention", ["rules_unmet"])
     GH.run([gh(pull(A, [run()], mergeStateStatus="NEW_STATE"))]).expect(1, "attention", ["merge_blocked"])
     GH.run([gh(pull(A, [run()], mergeStateStatus="UNKNOWN"))], "--timeout", "400ms").expect(3, "timeout", ["merge_state_computing"])
 
@@ -558,6 +558,8 @@ def gl_reviews_and_feedback():
     busy = lambda *d: gl(pipe("running"), [job(status="running")], "ci_still_running", discussions=d)
     r = GL.run([busy(), busy(talk(1))]).expect(1, "attention", ["feedback"])
     assert r.json["reasons"][0]["url"].endswith("#note_1")
+    policy = gl(pipe("running"), [job(status="running")], "security_policy_violations", discussions=[talk(1)])
+    GL.run([busy(), policy]).expect(1, "attention", ["feedback", "merge_blocked"])
     GL.run([busy(), busy(talk(2, body="approved this merge request", system=True))]).expect(1, "attention", ["feedback"])
     GL.run([busy(), busy(talk(5, "project_9_bot_ab12"))]).expect(1, "attention", ["feedback"])
     r = GL.run([busy(), gl(discussions=[talk(6, "fake-bot"), talk(7, "human-bot")])]).expect(0, "ready", [])

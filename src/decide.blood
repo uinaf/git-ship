@@ -60,7 +60,7 @@ pub fn decide(m: Memory, snap: Snapshot) -> Verdict {
     }
     if failed.len() > 0 {
         if news > 0 {
-            for b in snap.blockers { if b.code != "merge_blocked" || pending.is_empty() { failed.push(b.clone()) } }
+            for b in snap.blockers { if b.code != "rules_unmet" || pending.is_empty() { failed.push(b.clone()) } }
         }
         return .Attention(failed)
     }

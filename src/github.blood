@@ -329,7 +329,7 @@ priv fn pull_blockers(p: GhPull, head: str) -> Vec<Reason> {
     match p.merge_state_status {
         "CLEAN" | "HAS_HOOKS" | "UNSTABLE" | "UNKNOWN" | "DRAFT" => {}
         "DIRTY" => { out.push(reason("conflicts", "", link)) }
-        "BLOCKED" => { if out.is_empty() { out.push(reason("merge_blocked", "repository rules", link)) } }
+        "BLOCKED" => { if out.is_empty() { out.push(reason("rules_unmet", "", link)) } }
         "BEHIND" => { out.push(reason("behind_base", "", link)) }
         other => { out.push(reason("merge_blocked", other, link)) }
     }
