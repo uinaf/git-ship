@@ -1,4 +1,4 @@
-![git-ship — watch PRs and MRs until they need you.](https://uinaf.dev/og/banner/git-ship.png)
+![git-ship — every commit needs a captain.](https://uinaf.dev/og/banner/git-ship.png)
 
 # git-ship
 
