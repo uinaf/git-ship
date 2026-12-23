@@ -68,17 +68,20 @@ set them up. It never asks for a token.
 
 ## Install
 
-git-ship is early and has no release yet. Build it with
+git-ship has no release yet. Build it with
 [Blood](https://github.com/anomalyco/blood) 0.0.19 and Clang 19 or newer:
 
 ```sh
 git clone https://github.com/uinaf/git-ship && cd git-ship
 blood pkg fetch
+mkdir -p ~/.local/bin ~/.local/share/man/man1
 blood build -o ~/.local/bin/git-ship
+cp man/man1/git-ship.1 ~/.local/share/man/man1/
 ```
 
-With `git-ship` on your `PATH`, `git ship` works in any directory. Blood
-supports macOS 15 on Apple silicon and Linux with glibc.
+With `git-ship` on your `PATH`, `git ship` works in any directory, and
+`git ship --help` opens the manual page. Blood supports macOS 15 on Apple silicon
+and Linux with glibc.
 
 ## Use
 
@@ -215,3 +218,11 @@ python3 -I tests/mutants.py                       # the tests must catch each bu
 No test needs an account or the network. To prove a checkout from scratch, run
 [`tests/guest.sh`](tests/guest.sh) on a throwaway machine. It builds and tests
 offline, and refuses to start if it finds a way out or a credential.
+
+[`tests/blood.sh`](tests/blood.sh) pins the hash of each Blood archive. Update it
+when `toolchain` in `package.blood` changes.
+
+To release, set the version in `src/main.blood`, `package.blood` and
+`tests/lab.py`, and land it on `main`. Run the
+[Release](.github/workflows/release.yml) workflow by hand to rehearse. Then push
+the tag `v<version>` on that commit. A pushed tag can't be moved.

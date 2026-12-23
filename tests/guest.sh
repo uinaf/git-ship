@@ -5,7 +5,7 @@
 # Destroy the machine afterwards. Don't run this on a machine you keep.
 set -euo pipefail
 
-BLOOD=0.0.19 GH=2.108.0 GLAB=1.141.0
+GH=2.108.0 GLAB=1.141.0
 WORK=/srv/git-ship
 
 fetch() {
@@ -16,17 +16,15 @@ fetch() {
   echo "deb http://apt.llvm.org/bookworm/ llvm-toolchain-bookworm-19 main" >/etc/apt/sources.list.d/llvm.list
   apt-get update -qq
   apt-get install -y -qq --no-install-recommends clang-19 lld-19 >/dev/null
-  mkdir -p /opt/dl /opt/blood
+  "$1/tests/blood.sh" /opt/blood
+  mkdir -p /opt/dl
   cd /opt/dl
-  curl -fsSLO "https://github.com/anomalyco/blood/releases/download/v$BLOOD/blood-$BLOOD-linux-x86_64.tar.gz"
   curl -fsSLO "https://github.com/cli/cli/releases/download/v$GH/gh_${GH}_linux_amd64.deb"
   curl -fsSLO "https://gitlab.com/gitlab-org/cli/-/releases/v$GLAB/downloads/glab_${GLAB}_linux_amd64.deb"
   sha256sum -c - <<SUMS
-1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8  blood-$BLOOD-linux-x86_64.tar.gz
 76a64c047e63e296c7dc193ec56918dd852b6da8f1dbeeab5e60eb1faed01b7f  gh_${GH}_linux_amd64.deb
 c9891fa7d9a5c8a68dfc5e2434f0dac48351ac2b7bfd4b00a4d7a5538bae5ed9  glab_${GLAB}_linux_amd64.deb
 SUMS
-  tar xzf "blood-$BLOOD-linux-x86_64.tar.gz" -C /opt/blood
   dpkg -i ./*.deb >/dev/null
   id lab >/dev/null 2>&1 || useradd -m lab
   rm -rf "$WORK"
