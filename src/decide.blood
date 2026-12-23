@@ -80,6 +80,7 @@ pub fn decide_landed(snap: Snapshot) -> Verdict {
     .Settled { blockers: failed, bots: [], empty: snap.checks.len() == 0 }
 }
 
+@derive(Copy)
 pub struct Patience {
     pub settle: u64 = 60_000_000_000
     pub appear: u64 = 120_000_000_000
@@ -92,6 +93,12 @@ pub struct Hold {
     pub signature: str = ""
 }
 
+pub struct Finished {
+    pub signature: str
+    pub empty: bool
+    pub bots: bool
+}
+
 pub fn signature(snap: Snapshot) -> str {
     let parts: Vec<str> = []
     for c in snap.checks {
@@ -102,11 +109,11 @@ pub fn signature(snap: Snapshot) -> str {
     "${snap.head}\n${snap.base}\n${std.text.join(parts, "\n")}"
 }
 
-pub fn holds(mut h: Hold, sign: str, empty: bool, bots: bool, now: u64, p: Patience) -> bool {
-    if h.signature != sign {
-        h.signature = sign.clone()
+pub fn holds(mut h: Hold, f: Finished, now: u64, p: Patience) -> bool {
+    if h.signature != f.signature {
+        h.signature = f.signature.clone()
         h.since = now
     }
     let quiet = now - h.since
-    quiet < p.settle || (empty && now - h.started < p.appear) || (bots && quiet < p.bots)
+    quiet < p.settle || (f.empty && now - h.started < p.appear) || (f.bots && quiet < p.bots)
 }

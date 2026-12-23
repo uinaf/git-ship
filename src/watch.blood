@@ -192,7 +192,7 @@ pub fn wait(q: Request, env: Vec<str>, w: std.sys.SignalWatcher) -> Report
                     }
                     .Settled { blockers, bots, empty } => {
                         let landed = merged.is_some() || is_commit
-                        let held = holds(mut hold, signature(snap), empty, bots.len() > 0, now, q.patience)
+                        let held = holds(mut hold, Finished { signature: signature(snap), empty, bots: bots.len() > 0 }, now, q.patience)
                         if !held || q.once {
                             current.reasons = blockers.clone()
                             for b in bots { current.reasons.push(b.clone()) }

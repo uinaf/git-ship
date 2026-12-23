@@ -115,15 +115,15 @@ test "the model catches both bugs it is there for" {
 test "settling restarts when a check changes" {
     let p = Patience { settle: 10, appear: 50, bots: 100 }
     let h = Hold { started: 0, since: 0 }
-    assert holds(mut h, "x", false, false, 5, p)
-    assert holds(mut h, "x", false, false, 14, p)
-    assert !holds(mut h, "x", false, false, 15, p)
-    assert holds(mut h, "y", false, false, 20, p)
-    assert !holds(mut h, "y", false, false, 30, p)
-    assert holds(mut h, "y", true, false, 49, p)
-    assert !holds(mut h, "y", true, false, 50, p)
-    assert holds(mut h, "y", false, true, 119, p)
-    assert !holds(mut h, "y", false, true, 120, p)
+    assert holds(mut h, Finished { signature: "x", empty: false, bots: false }, 5, p)
+    assert holds(mut h, Finished { signature: "x", empty: false, bots: false }, 14, p)
+    assert !holds(mut h, Finished { signature: "x", empty: false, bots: false }, 15, p)
+    assert holds(mut h, Finished { signature: "y", empty: false, bots: false }, 20, p)
+    assert !holds(mut h, Finished { signature: "y", empty: false, bots: false }, 30, p)
+    assert holds(mut h, Finished { signature: "y", empty: true, bots: false }, 49, p)
+    assert !holds(mut h, Finished { signature: "y", empty: true, bots: false }, 50, p)
+    assert holds(mut h, Finished { signature: "y", empty: false, bots: true }, 119, p)
+    assert !holds(mut h, Finished { signature: "y", empty: false, bots: true }, 120, p)
 }
 
 test "a cursor survives a round trip" {

@@ -54,7 +54,10 @@ priv fn subject(kind: str, value: str) -> Subject fails { Usage } {
         if !is_sha(value) { fail Usage { why: "a commit URL needs the full SHA" } }
         return .Commit(value.clone())
     }
-    let number = std.num.parse_u64(value) catch { _ => 0 }
+    let number = std.num.parse_u64(value) catch {
+        std.Malformed { .. } => fail Usage { why: "the URL has no pull or merge request number" }
+        std.Overflow { .. } => fail Usage { why: "the URL has no pull or merge request number" }
+    }
     if number == 0 { fail Usage { why: "the URL has no pull or merge request number" } }
     .Change(number)
 }

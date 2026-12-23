@@ -11,7 +11,7 @@ struct GhPage { has_next_page: bool, end_cursor: Option<str> }
 @derive(std.Json)
 struct GhName { name: str }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 @std.Json(rename_all: "camelCase")
 struct GhId { database_id: Option<u64> }
 

@@ -62,8 +62,8 @@ pub enum ReadError {
 }
 
 pub fn reason(code: str, detail: str, url: Option<str>) -> Reason {
-    let detail: Option<str> = if detail.is_empty() { .None } else { .Some(detail.clone()) }
-    Reason { code: code.clone(), detail, url: url.clone() }
+    let known: Option<str> = if detail.is_empty() { .None } else { .Some(detail.clone()) }
+    Reason { code: code.clone(), detail: known, url: url.clone() }
 }
 
 pub fn is_bot_name(name: str) -> bool {
