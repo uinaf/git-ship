@@ -1,20 +1,22 @@
-"""Drive an installed git-ship: tests/lab.py <binary> [--clients] [case...]
+"""Drive an installed git-ship: tests/lab.py <binary> [--clients] [--brief] [--part=1/3] [case...]
 
 By default gh and glab are fakes that accept only the exact reads in each case.
 With --clients the real gh and glab talk to a TLS server on loopback port 443 instead.
 This needs Linux and permission to bind that port.
+With --brief a watch that never ends gives up after 6 seconds.
 """
 import hashlib, base64, concurrent.futures, http.server, json, os, re, shutil, signal, ssl, subprocess, sys, tempfile, threading, time, urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.abspath(sys.argv[1])
 CLIENTS = "--clients" in sys.argv
+PART, PARTS = next((map(int, a[7:].split("/")) for a in sys.argv if a.startswith("--part=")), (1, 1))
 PICKED = [a for a in sys.argv[2:] if not a.startswith("--")]
 A, B, C, M = "a1" * 20, "b2" * 20, "c3" * 20, "d4" * 20
 T0 = "2026-01-02T03:04:05Z"
 NOW = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 SOON = 15000  # Far below what a hang or a missed wake-up takes, and far above a slow start.
-FAST = ["--interval", "30ms", "--settle", "90ms", "--appear", "150ms", "--bot-wait", "250ms", "--timeout", "40s"]
+FAST = ["--interval", "30ms", "--settle", "90ms", "--appear", "150ms", "--bot-wait", "250ms", "--timeout", "6s" if "--brief" in sys.argv else "40s"]
 CASES = []
 DENIED = {"_exit": 1, "_err": "gh: Not Found (HTTP 404)\n"}
 GL_DENIED = {"_exit": 1, "_err": "glab: 403 Forbidden (HTTP 403)\n"}
@@ -1685,6 +1687,11 @@ def plan_gitlab_routes():
         r.plan(glp(r, protected=[guard("main", 40)], level=30)).expect(0, "request", direct=["push_restricted", "rules_hidden"])
         r.plan(glp(r, protected=[guard("main", 40)], level=None)).expect(0, "request", direct=["push_restricted", "rules_hidden"])
         r.plan(glp(r, protected=[guard("main", 40, owners=True)])).expect(0, "request", direct=["review_required"])
+
+
+@case
+def plan_gitlab_push_rules():
+    with Repo("https://gitlab.com/group/sub/tool.git") as r:
         r.plan(glp(r, level=30)).expect(0, "request", direct=["rules_hidden"])
         for rule, codes in ((GL_ABSENT, []), ({"max_file_size": 0, "commit_message_regex": "", "reject_unsigned_commits": None}, []), ({"reject_unsigned_commits": True}, ["unsigned_commits"]), ({"commit_message_regex": "x"}, ["rule_not_checked"]), ({"prevent_secrets": True}, ["rule_not_checked"])):
             r.plan(merge(glp(r), {P + "/push_rule": rule})).expect(0, "request" if codes else "direct", direct=codes)
@@ -1812,6 +1819,7 @@ def approvals_do_not_wake():
 def gh_required_workflow_is_waited_for():
     held = lambda c: gh(pull(A, [run(), run("policy", c, id=2)], mergeStateStatus="CLEAN" if c else "BLOCKED"))
     GH.run([held(None), held(None), held("SUCCESS")]).expect(0, "ready", [])
+    GH.run([held(None)], "--timeout", "900ms").expect(3, "timeout", ["optional_check_pending"])
     GH.run([gh(pull(A, [run(), {**run("deploy", None, id=2), "status": "WAITING"}]))]).expect(0, "ready", ["manual_action"])
 
 
@@ -1883,6 +1891,7 @@ def attempt(f):
 
 
 todo = [f for f in CASES if (not PICKED or f.__name__ in PICKED) and not (CLIENTS and f.__name__ in FAKES_ONLY)]
+todo = sorted(todo, key=lambda f: not f.__name__.startswith("plan_"))[PART - 1::PARTS]  # Plans take longest, so they start first.
 bad = 0
 with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
     for f, why in zip(todo, pool.map(attempt, todo)):
