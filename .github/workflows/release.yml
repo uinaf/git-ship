@@ -8,8 +8,9 @@ on:
 permissions: {}
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name == 'push' && 'tags' || github.ref }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   version:
@@ -100,16 +101,11 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
-  publish:
-    if: github.event_name == 'push'
+  checksums:
     needs: [version, build]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
-    environment:
-      name: release
-      deployment: false
-    permissions:
-      contents: write
+    permissions: {}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -122,6 +118,51 @@ jobs:
         run: |
           sha256sum "git-ship-$VERSION-"{macos-arm64,linux-x86_64,linux-arm64}.tar.gz > checksums.txt
           cat checksums.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checksums
+          path: dist/checksums.txt
+          if-no-files-found: error
+
+  trial:
+    needs: [version, checksums]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f # 2026.12.21.1
+      - name: Install with Homebrew
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: packaging/trial.sh "$VERSION" dist
+
+  publish:
+    if: github.event_name == 'push'
+    needs: trial
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    environment:
+      name: release
+      deployment: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -140,3 +181,71 @@ jobs:
           gh api "repos/$GH_REPO/releases/tags/$TAG" > release.json
           jq -e .immutable release.json
           diff <(cd dist && ls) <(jq -r '.assets[].name' release.json | sort)
+
+  tap:
+    needs: [version, publish]
+    runs-on: macos-26
+    timeout-minutes: 15
+    environment:
+      name: release
+      deployment: false
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: uinaf/homebrew-tap
+          ref: main
+          path: homebrew-tap
+          persist-credentials: false
+      - uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f # 2026.12.21.1
+      - name: Write the formula
+        id: formula
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest=$(gh release view --json tagName --jq .tagName)
+          if [ "$latest" != "v$VERSION" ]; then
+            echo "::notice::$latest is newer, so the tap stays as it is"
+            exit 0
+          fi
+          echo "latest=true" >> "$GITHUB_OUTPUT"
+          gh release download "v$VERSION" --pattern checksums.txt --dir "$RUNNER_TEMP"
+          packaging/formula.sh "$VERSION" "$RUNNER_TEMP/checksums.txt" > homebrew-tap/Formula/git-ship.rb
+          git -C homebrew-tap add Formula/git-ship.rb
+          git -C homebrew-tap diff --cached --quiet || echo "changed=true" >> "$GITHUB_OUTPUT"
+      - name: Audit the formula
+        if: steps.formula.outputs.changed
+        env:
+          HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
+        run: |
+          brew tap uinaf/tap
+          cp homebrew-tap/Formula/git-ship.rb "$(brew --repository uinaf/tap)/Formula/"
+          brew trust --formula uinaf/tap/git-ship
+          brew style uinaf/tap/git-ship
+          brew audit --strict --online --formula uinaf/tap/git-ship
+          brew untap uinaf/tap
+      - name: Push the formula
+        if: steps.formula.outputs.changed
+        uses: pgaskin/push-signed-commits@312f771c6b38ac85bb73e8e68ed947fd6e84cba8 # v1.3.0
+        with:
+          path: homebrew-tap
+          repository: uinaf/homebrew-tap
+          branch: main
+          commit-message: "chore(git-ship): update to v${{ needs.version.outputs.version }}"
+          app-id: ${{ vars.UINAF_CI_APP_CLIENT_ID }}
+          app-key: ${{ secrets.UINAF_CI_APP_PRIVATE_KEY }}
+      - name: Install from the tap
+        if: steps.formula.outputs.latest
+        run: |
+          brew tap uinaf/tap
+          brew trust --formula uinaf/tap/git-ship
+          brew install uinaf/tap/git-ship
+          brew test uinaf/tap/git-ship
+          test "$(git ship version)" = "git-ship $VERSION"
