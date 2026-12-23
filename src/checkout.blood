@@ -76,7 +76,11 @@ priv fn is_dirty() -> Option<bool> needs { Git } fails { Stopped } {
     for line in filters.lines() {
         if !is_own(line.split("\t")[0]) { return .None }
     }
-    .Some(!git(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"])?.is_empty())
+    match (try Git.ask(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"])) {
+        .Ok(text) => .Some(!text.is_empty())
+        .Err(.TooLarge) => .Some(true)
+        .Err(e) => fail broken(e)
+    }
 }
 
 pub fn read_checkout() -> Checkout needs { Git } fails { Stopped } {

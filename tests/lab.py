@@ -1280,6 +1280,11 @@ def plan_checkout_states():
         r.plan(ghp(r)).expect(0, "direct", notes=["uncommitted_changes"])
         r.git("-c", "core.fsmonitor=false", "switch", "-q", "--detach")
         assert r.plan(ghp(r)).expect(0, "direct").json["head"]["branch"] is None
+        blob, long = r.git("hash-object", "-w", "file"), "x" * 200
+        names = "".join(f"100644 {blob}\t{long}/{long}/{long}/{long}{n}\n" for n in range(22000))
+        subprocess.run(["git", "update-index", "--index-info"], cwd=r.path, input=names, text=True, check=True)
+        r.plan(ghp(r)).expect(0, "direct", notes=["uncommitted_changes"])
+        r.git("-c", "core.fsmonitor=false", "reset", "-q")
         r.git("config", "core.fsmonitor", "false")
         open(r.path + "/.gitattributes", "w").write("* filter=a=b\n")
         r.git("config", "filter.a=b.clean", f"touch {r.path}/ran; cat")

@@ -128,12 +128,19 @@ permission to merge.
 - A check counts only for the current head and, where the rule names one, the
   right app.
 - A required check that never starts stays pending. It never becomes a pass.
+- Checks with the same name in one run all count. Only a newer run replaces them.
+- An unresolved thread holds `ready`, even if the repository doesn't require
+  resolving it.
+- If GitLab made no pipeline for a new head, `ready` says `pipeline_outdated`.
 - A workflow that a maintainer must approve is reported as `workflow_approval`. A
   skipped GitLab pipeline is never a pass.
 - If the forge hides the rules, you get `requirements_unknown`.
 - On GitHub, a required approval must name the current head, even if GitHub
   still accepts an older one.
-- A change in a merge queue, or set to merge by itself, keeps `watch` waiting.
+- A change in a merge queue, or set to merge by itself, keeps `watch` waiting. If
+  the queue drops it, you get `queue_removed`.
+- `status` looks once. It can't tell "no checks" from "not started yet", so it
+  answers `pending`.
 - `runs_passed` says nothing about whether a deployment works.
 
 ## What a plan promises
@@ -143,6 +150,7 @@ permission to merge.
 - Your power to bypass a rule never counts.
 - A check is reused only if it passed on this exact commit. The same files under
   another commit don't count, and neither does a merge queue's own rerun.
+  GitHub wants a pass from the last seven days.
 - git-ship compares with the base the forge reports now. It doesn't fetch, so it
   may ask you to.
 - Access is that of your `gh` or `glab` account. `git push` may use another one.
@@ -166,6 +174,8 @@ your settings, choose a command or silence a bot.
   Comments from everyone else are listed by link under `unread`. git-ship never
   prints comment text.
 - Editing an old comment doesn't wake it.
+- Comments from the account you use are listed as `own_feedback`. Add `--own` to
+  wake for them.
 - On GitHub it reads the last 100 comments and reviews.
 - `gh` and `glab` don't accept a host with a port, so git-ship doesn't either.
   GitLab under a subfolder, such as `example.com/gitlab`, isn't supported.
