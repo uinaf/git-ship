@@ -71,7 +71,7 @@ prove() {
   refused route "network route"
   refused credential 'credential in $GH_TOKEN'
   inside sh -c 'export HOME=$(mktemp -d); gh --version | head -1; glab --version'
-  inside sh -c 'blood check && blood test | tail -1 && blood build -o dist/git-ship'
+  inside sh -c 'blood check && blood test && blood build -o dist/git-ship'
   inside python3 -I tests/lab.py dist/git-ship
   inside python3 -I tests/lab.py dist/git-ship --clients
   inside python3 -I tests/mutants.py

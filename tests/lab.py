@@ -673,6 +673,8 @@ def gh_workflow_waits_for_approval():
     for checks, base in (([], OPEN), ([run("label", "SKIPPED")], OPEN), ([], RULED)):
         r = GH.run([gh(pull(A, checks), base, **held())]).expect(1, "attention", ["workflow_approval"])
         assert r.json["reasons"][0]["detail"] == "deploy"
+    early = {key: {"workflow_runs": [{**action(5, None, "pull_request"), "status": "action_required"}]}}
+    GH.run([gh(pull(A), OPEN, **early)]).expect(1, "attention", ["workflow_approval"])
     rerun = {key: {"workflow_runs": [action(6, "success", "pull_request"), action(5, "action_required", "pull_request")]}}
     GH.run([gh(pull(A, [run()]), **rerun)]).expect(0, "ready", [])
     GH.run([gh(pull(A, [run()]), **{key: DENIED})]).expect(0, "ready", [])
@@ -695,6 +697,7 @@ def gl_skipped_pipeline_is_not_a_pass():
 def gl_hidden_members():
     GL.run([gl(**{P + "/members/all": GL_DENIED}, discussions=[talk(1)])]).expect(1, "attention", ["members_hidden"])
     GL.run([gl(reviewers=[{"user": {"username": "GitLabDuo"}, "state": "review_failed"}])]).expect(0, "ready", ["review_failed"])
+    GL.run([gl(pipe("failed"), [], reviewers=[{"user": {"username": "GitLabDuo"}, "state": "review_failed"}])]).expect(1, "attention", ["check_failed", "review_failed"])
 
 
 @case

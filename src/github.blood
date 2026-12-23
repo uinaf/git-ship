@@ -219,7 +219,9 @@ struct GhRun {
 struct GhRuns { workflow_runs: Vec<GhRun> }
 
 pub fn github_state(status: str, conclusion: Option<str>) -> State {
-    if status.ascii_lower_str() != "completed" { return .Pending }
+    let now = status.ascii_lower_str()
+    if now == "action_required" { return .Manual }
+    if now != "completed" { return .Pending }
     match conclusion {
         .Some(text) => {
             let c = text.ascii_lower_str()
