@@ -1,5 +1,7 @@
 namespace gitship
 
+const WEEK_NS: u64 = 604_800_000_000_000
+
 const VERSION: str = "0.1.0"
 
 const USAGE: str = """
@@ -44,7 +46,7 @@ pub fn parse_time(text: str) -> u64 fails { Usage } {
     }
     let digits: str = text[0..cut].clone()
     let n = std.num.parse_u64(digits) catch { _ => fail Usage { why: bad } }
-    if unit == 0 || n > 604_800_000 || n * unit > 604_800_000_000_000 { fail Usage { why: bad } }
+    if unit == 0 || n > WEEK_NS / unit { fail Usage { why: bad } }
     n * unit
 }
 

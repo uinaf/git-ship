@@ -490,7 +490,7 @@ def gl(pipeline=pipe(), jobs=(job(),), merge_status="mergeable", head=A, reviewe
     mr = {"state": "opened", "draft": False, "web_url": GL.url, "sha": head, "merge_commit_sha": None, "squash_commit_sha": None, "target_branch": "main", "detailed_merge_status": merge_status, "head_pipeline": pipeline}
     more = {k: kw.pop(k) for k in list(kw) if "/" in k or k == "user"}
     mr.update(kw)
-    s = {"user": {"username": "me"}, P + "/members/all": [{"username": "dev", "access_level": 30}, {"username": "guest", "access_level": 10}], MR: mr,
+    s = {"user": {"username": "me"}, P + "/members/all": [{"username": "dev", "access_level": 30}, {"username": "guest", "access_level": 10}, {"username": "project_9_bot_ab12", "access_level": 20}], MR: mr,
          MR + "/reviewers": list(reviewers), MR + "/discussions": list(discussions), MR + "/pipelines": []}
     if pipeline:
         s[f"projects/{pipeline['project_id']}/pipelines/{pipeline['id']}/jobs"] = list(jobs)
@@ -553,6 +553,9 @@ def gl_reviews_and_feedback():
     r = GL.run([busy(), busy(talk(1))]).expect(1, "attention", ["feedback"])
     assert r.json["reasons"][0]["url"].endswith("#note_1")
     GL.run([busy(), busy(talk(2, body="approved this merge request", system=True))]).expect(1, "attention", ["feedback"])
+    GL.run([busy(), busy(talk(5, "project_9_bot_ab12"))]).expect(1, "attention", ["feedback"])
+    r = GL.run([busy(), gl(discussions=[talk(6, "fake-bot")])]).expect(0, "ready", [])
+    assert len(r.json["unread"]) == 1
     r = GL.run([busy(), gl(discussions=[talk(3, "guest"), talk(4, body="added 1 commit", system=True)])]).expect(0, "ready", [])
     assert len(r.json["unread"]) == 1
 
@@ -605,7 +608,7 @@ def text_output():
 
 @case
 def bad_usage():
-    for args in (["--nope", "1"], ["--timeout"], ["--timeout", "0s"], ["--head", "abc"], ["--timeout", "5"], ["--interval", "99999999999h"], ["https://github.com/a/b/pull/1"]):
+    for args in (["--nope", "1"], ["--timeout"], ["--timeout", "0s"], ["--head", "abc"], ["--timeout", "5"], ["--interval", "99999999999h"], ["--timeout", "5124096h"], ["--timeout", "169h"], ["https://github.com/a/b/pull/1"]):
         assert not GH.run([{}], *args).expect(2).calls
     for url in ("7", "ftp://github.com/a/b/pull/1", "https://github.com/a/b/issues/1", "https://github.com/a/b/pull/0", "https://github.com/a/../pull/1", "https://github.com/-x/b/pull/1",
                 "https://user@github.com/a/b/pull/1", "https://github.com:8443/a/b/pull/1", "https://github.com/a/b/commit/abc", "https://gitlab.com/a/-/merge_requests/1", "https://github.com/a/b/pull/99999999999999999999999"):

@@ -72,7 +72,7 @@ pub fn gitlab_people(c: Caller, t: Target, w: std.sys.SignalWatcher) -> GlPeople
     let me = c.get<GlUser>("user", w)?
     let insiders: Vec<str> = []
     match (try c.list<GlMember>("projects/${encoded(t.project)}/members/all", w)) {
-        .Ok(members) => { for m in members { if m.access_level >= 30 { insiders.push(m.username.clone()) } } }
+        .Ok(members) => { for m in members { if m.access_level >= 30 || is_bot_name(m.username) { insiders.push(m.username.clone()) } } }
         .Err(.Denied(_)) => {}
         .Err(e) => fail e
     }
