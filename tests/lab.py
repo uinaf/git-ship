@@ -344,6 +344,7 @@ def gh_feedback_wakes_and_is_delivered_once():
     busy = [run(conclusion=None)]
     r = GH.run([gh(pull(A, busy, comments={"nodes": old})), gh(pull(A, busy, comments={"nodes": new}))]).expect(1, "attention", ["feedback"], earlier_feedback=1)
     assert r.json["reasons"][0]["url"] == "https://github.com/c/c2"
+    GH.run([gh(pull(A, busy, mergeStateStatus="BLOCKED")), gh(pull(A, busy, comments={"nodes": old}, mergeStateStatus="BLOCKED"))]).expect(1, "attention", ["feedback"])
     late = new + [post("c3", at="2026-01-02T03:03:40Z")]
     GH.run([gh(pull(A, [run()], comments={"nodes": new}))], "--since", r.cursor).expect(0, "ready", [])
     GH.run([gh(pull(A, [run()], comments={"nodes": late}))], "--since", r.cursor).expect(1, "attention", ["feedback"])
@@ -494,7 +495,8 @@ def gl(pipeline=pipe(), jobs=(job(),), merge_status="mergeable", head=A, reviewe
     mr = {"state": "opened", "draft": False, "web_url": GL.url, "sha": head, "merge_commit_sha": None, "squash_commit_sha": None, "target_branch": "main", "detailed_merge_status": merge_status, "head_pipeline": pipeline}
     more = {k: kw.pop(k) for k in list(kw) if "/" in k or k == "user"}
     mr.update(kw)
-    s = {"user": {"username": "me"}, P + "/members/all": [{"username": "dev", "access_level": 30}, {"username": "guest", "access_level": 10}, {"username": "project_9_bot_ab12", "access_level": 20}], MR: mr,
+    s = {"user": {"username": "me"}, P + "/members/all": [{"id": 1, "username": "dev", "access_level": 30}, {"id": 2, "username": "guest", "access_level": 10}, {"id": 3, "username": "project_9_bot_ab12", "access_level": 20}, {"id": 4, "username": "human-bot", "access_level": 20}],
+         "users/3": {"username": "project_9_bot_ab12", "bot": True}, "users/4": {"username": "human-bot", "bot": False}, MR: mr,
          MR + "/reviewers": list(reviewers), MR + "/discussions": list(discussions), MR + "/pipelines": []}
     if pipeline:
         s[f"projects/{pipeline['project_id']}/pipelines/{pipeline['id']}/jobs"] = list(jobs)
@@ -558,8 +560,8 @@ def gl_reviews_and_feedback():
     assert r.json["reasons"][0]["url"].endswith("#note_1")
     GL.run([busy(), busy(talk(2, body="approved this merge request", system=True))]).expect(1, "attention", ["feedback"])
     GL.run([busy(), busy(talk(5, "project_9_bot_ab12"))]).expect(1, "attention", ["feedback"])
-    r = GL.run([busy(), gl(discussions=[talk(6, "fake-bot")])]).expect(0, "ready", [])
-    assert len(r.json["unread"]) == 1
+    r = GL.run([busy(), gl(discussions=[talk(6, "fake-bot"), talk(7, "human-bot")])]).expect(0, "ready", [])
+    assert len(r.json["unread"]) == 2
     r = GL.run([busy(), gl(discussions=[talk(3, "guest"), talk(4, body="added 1 commit", system=True)])]).expect(0, "ready", [])
     assert len(r.json["unread"]) == 1
 
