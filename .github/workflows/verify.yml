@@ -22,7 +22,6 @@ jobs:
         include:
           - os: ubuntu-26.04
           - os: macos-26
-            pace: --slow
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -40,7 +39,7 @@ jobs:
       - name: Build
         run: BLOOD_CPU=generic blood build -o dist/git-ship
       - name: Run against fake clients
-        run: python3 -I tests/lab.py dist/git-ship ${{ matrix.pace }}
+        run: python3 -I tests/lab.py dist/git-ship
 
   clients:
     runs-on: ubuntu-26.04
