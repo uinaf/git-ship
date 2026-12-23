@@ -35,14 +35,29 @@ checks
 after landing, watch
   Release: passed on the current base
       https://github.com/acme/tool/actions/runs/2
+
+next
+  git push origin b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2:refs/heads/main
+  git ship watch https://github.com/acme/tool/commit/b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
 ```
 
 `git ship plan` explains which routes the forge allows for the current commit,
-and why it rules out the others.
+and why it rules out the others:
+
+| Route | Meaning |
+|---|---|
+| direct | Push it. No check is required. |
+| verified fast forward | Push it. The required checks passed on this exact commit. |
+| queue | Open a request and add it to the merge queue or train. |
+| request | Open a pull or merge request. |
+| nothing to land | The branch already has this work. |
+
+For each check it says `reuse`, `wait`, `run` or `fix`.
 
 `git ship watch` returns when a check fails, someone gives feedback, the head
 moves, the change is ready, or it closes. After a merge it follows the runs on
 the landed commit, then lists the branches and worktrees that are left over.
+Resume it with the cursor it prints, and it stays quiet until there is news.
 
 git-ship only reads. It works with GitHub and GitLab, including self-hosted
 instances.
@@ -70,22 +85,24 @@ supports macOS 15 on Apple silicon and Linux with glibc.
 ```sh
 git ship plan                           # how can this commit land?
 git ship plan --base <branch>           # on another branch
-git ship watch <url>                    # wait until something needs you
+git ship watch                          # wait until this branch's request needs you
+git ship watch <url>                    # any request or commit
 git ship watch <url> --since <cursor>   # continue from the last report
 git ship watch <url> --head <sha>       # you just pushed this commit
-git ship status <url>                   # read it once
+git ship status                         # read it once
 git ship watch <url> --json             # one JSON object on stdout
 ```
 
 | Exit | Outcomes |
 |---|---|
-| 0 | `ready`, `runs_passed`, `no_runs_observed`, or a plan with a route |
+| 0 | `ready`, `runs_passed`, `no_runs_observed`, `nothing_to_land`, or a plan with a route |
 | 1 | `attention`, `head_changed`, `closed`, `runs_failed`, or a `blocked` plan |
-| 2 | Usage, sign-in or client error, explained on stderr |
+| 2 | Usage, setup, sign-in or client error, explained on stderr |
 | 3 | `timeout`, or `pending` from `status` |
 | 130 | `interrupted` |
 
-`git ship --help` lists the time limits.
+`git ship help` lists every option. The [skill](skills/git-ship/SKILL.md#reasons)
+explains every reason code.
 
 **For agents:** `git ship skill` prints a skill you can save, or copy
 [`skills/git-ship`](skills/git-ship/SKILL.md).
@@ -129,12 +146,13 @@ permission to merge.
   right app.
 - A required check that never starts stays pending. It never becomes a pass.
 - Checks with the same name in one run all count. Only a newer run replaces them.
-- An unresolved thread holds `ready`, even if the repository doesn't require
-  resolving it.
+- An unresolved thread or a requested review holds `ready`, even if the
+  repository doesn't require it.
 - If GitLab made no pipeline for a new head, `ready` says `pipeline_outdated`.
 - A workflow that a maintainer must approve is reported as `workflow_approval`. A
   skipped GitLab pipeline is never a pass.
-- If the forge hides the rules, you get `requirements_unknown`.
+- If the forge hides the rules, you get `requirements_unknown`. GitHub's free plan
+  has no rules for private repositories, so none count there.
 - On GitHub, a required approval must name the current head, even if GitHub
   still accepts an older one.
 - A change in a merge queue, or set to merge by itself, keeps `watch` waiting. If
@@ -155,6 +173,8 @@ permission to merge.
   may ask you to.
 - Access is that of your `gh` or `glab` account. `git push` may use another one.
 - Signed commits are recognised but not verified.
+- In a fork, the plan is about the fork. If the branch's request goes to the parent
+  project, a note says so.
 
 Two optional Git settings make plans stricter. Scope them by URL:
 

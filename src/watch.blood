@@ -10,8 +10,8 @@ pub struct Request {
     pub head: Option<str> = .None
     pub own: bool = false
     pub once: bool = false
-    pub timeout: u64 = 1_800_000_000_000
-    pub interval: u64 = 30_000_000_000
+    pub timeout: u64
+    pub interval: u64
     pub patience: Patience = Patience {}
 }
 
@@ -63,6 +63,8 @@ struct Watch {
     earlier: u64 = 0
     /// Feedback that arrived just before the merge.
     news: Vec<Reason> = []
+    /// Why the newest read failed.
+    trouble: Option<Reason> = .None
 }
 
 @derive(Copy)
@@ -100,7 +102,7 @@ priv fn unread(m: Memory, snap: Snapshot, own: bool) -> Vec<Reason> {
     let out: Vec<Reason> = []
     for a in snap.activity {
         if a.quiet || !is_news(m, a) { continue }
-        if a.author == snap.viewer { if !own { out.push(reason("own_feedback", a.author, a.url)) } } else if !a.trusted { out.push(reason("untrusted_feedback", a.author, a.url)) }
+        if a.author == snap.viewer { if !own { out.push(reason(.OwnFeedback, a.author, a.url)) } } else if !a.trusted { out.push(reason(.UntrustedFeedback, a.author, a.url)) }
     }
     out
 }
@@ -116,7 +118,7 @@ priv fn names(reasons: Vec<Reason>) -> str {
     let out: Vec<str> = []
     for r in reasons {
         if out.len() == 6 { out.push("…"); break }
-        out.push(if r.detail is .Some(d) { "${r.code} $d" } else { r.code.clone() })
+        out.push(if r.detail is .Some(d) { "${words(r.code)} $d" } else { words(r.code) })
     }
     std.text.join(out, ", ")
 }
@@ -135,16 +137,18 @@ priv fn after_failure(mut s: Watch, e: ReadError, now: u64, pause: u64) -> Next 
             s.failures += 1
             if s.failures == ATTEMPTS && std.sys.Clock.now() < s.deadline { fail Stopped { why: "the forge client did not answer $ATTEMPTS times in a row" } }
             note("the forge client did not answer in time", mut s.shown)
+            if std.sys.Clock.now() < s.deadline || s.last.reasons.is_empty() { s.trouble = .Some(reason(.ForgeUnavailable, "no answer in time", .None)) }
         }
         .RateLimited(why) => {
             note("rate limited: $why", mut s.shown)
+            s.trouble = .Some(reason(.ForgeUnavailable, "rate limited", .None))
             return .Pause(std.num.max(s.q.interval, RATE_WAIT_NS))
         }
         .Unseen(why) => {
             if s.q.once || now - s.hold.started >= s.q.patience.appear { fail Stopped { why: why.clone() } }
             note("waiting for the forge to show the commit", mut s.shown)
             s.last.outcome = .Pending
-            s.last.reasons = [reason("commit_pending", "", .None)]
+            s.last.reasons = [reason(.CommitPending, "", .None)]
             return .Pause(std.num.min(s.q.interval, RETRY_WAIT_NS))
         }
         .Denied(why) | .Fatal(why) => fail Stopped { why: why.clone() }
@@ -152,6 +156,7 @@ priv fn after_failure(mut s: Watch, e: ReadError, now: u64, pause: u64) -> Next 
             s.failures += 1
             note("read ${s.failures} of $ATTEMPTS failed: $why", mut s.shown)
             if s.failures == ATTEMPTS { fail Stopped { why: why.clone() } }
+            s.trouble = .Some(reason(.ForgeUnavailable, why, .None))
         }
     }
     .Pause(pause)
@@ -173,6 +178,7 @@ priv fn remember(mut s: Watch, snap: Snapshot) -> Memory fails { Stopped } {
     start_memory(mut s, snap)?
     let .Some(m) = s.memory.clone() else { fail Stopped { why: "no baseline" } }
     if s.expected is .Some(want) {
+        if m.head != want { m.told = [] }
         m.head = want.clone()
         s.memory = .Some(m.clone())
         s.expected = .None
@@ -194,65 +200,91 @@ priv fn draft(s: Watch, m: Memory, snap: Snapshot) -> Report {
     out
 }
 
-/// Nothing failed, but a person has to start or approve something.
-priv fn is_waiting(reasons: Vec<Reason>) -> bool {
-    for r in reasons { if r.code != "manual_action" { return false } }
+/// The last report named all of these, so its reader needs no second one. Nothing new means more waiting.
+priv fn knows_already(mut s: Watch, reasons: Vec<Reason>) -> bool needs { std.sys.Stdio } {
+    if s.q.once { return false }
+    let told: Vec<str> = if s.memory is .Some(m) { m.told.clone() } else { [] }
+    for f in fingerprints(reasons) { if !told.contains(f) { return false } }
+    note("nothing new since the last report: ${names(reasons)}", mut s.shown)
+    s.last.outcome = .Pending
+    s.last.reasons = reasons.clone()
     true
 }
 
-priv fn settle(mut s: Watch, snap: Snapshot, seen: str, blockers: Vec<Reason>, bots: Vec<Reason>, empty: bool, now: u64) -> bool needs { std.sys.Stdio } {
+/// Forgets a blocker once it is gone, so that it counts as new if it comes back.
+priv fn forget_solved(mut s: Watch, mut next: Memory, reasons: Vec<Reason>) {
+    for r in reasons { if r.code == .MergeStateComputing { return } }
+    let .Some(m) = s.memory.clone() else { return }
+    let now = fingerprints(reasons)
+    m.told = [t.clone() for t in m.told if now.contains(t)]
+    next.told = m.told.clone()
+    s.last.cursor = .Some(encode_cursor(s.q.target, next))
+    s.memory = .Some(m)
+}
+
+/// Nothing failed, but a person has to start or approve something.
+priv fn is_waiting(reasons: Vec<Reason>) -> bool {
+    for r in reasons { if r.code != .ManualAction { return false } }
+    true
+}
+
+priv fn settle(mut s: Watch, snap: Snapshot, seen: str, quiet: str, blockers: Vec<Reason>, notes: Vec<Reason>, bots: Vec<Reason>, empty: bool, now: u64) -> bool needs { std.sys.Stdio } {
     let held = holds(mut s.hold, Finished { signature: signature(snap), empty, bots: bots.len() > 0 }, now, s.q.patience)
+    let extra = snap.notes.clone()
+    for n in notes { extra.push(n.clone()) }
     if s.q.once && empty && blockers.is_empty() {
         s.last.outcome = .Pending
-        s.last.reasons = snap.notes.clone()
-        s.last.reasons.push(reason("no_checks_observed", "", .None))
+        s.last.reasons = extra.clone()
+        s.last.reasons.push(reason(.NoChecksObserved, "", .None))
         return true
     }
     if held && !s.q.once {
         note(if empty { "no checks yet" } else if bots.len() > 0 { "settling: ${names(bots)}" } else { "checks finished; settling" }, mut s.shown)
         s.last.outcome = .Pending
-        s.last.reasons = if bots.len() > 0 { bots.clone() } else { [reason("settling", "", .None)] }
+        s.last.reasons = if bots.len() > 0 { bots.clone() } else { [reason(.Settling, "", .None)] }
         return false
     }
+    if !s.landed() && blockers.len() > 0 && knows_already(mut s, blockers) { return false }
     s.last.reasons = blockers.clone()
-    for n in snap.notes { s.last.reasons.push(n.clone()) }
+    for n in extra { s.last.reasons.push(n.clone()) }
     for b in bots { s.last.reasons.push(b.clone()) }
     if s.landed() {
         s.last.outcome = if empty { .NoRunsObserved } else if blockers.len() > 0 { if is_waiting(blockers) { .Attention } else { .RunsFailed } } else { .RunsPassed }
     } else {
-        if empty { s.last.reasons.push(reason("no_checks_observed", "", .None)) }
+        if empty { s.last.reasons.push(reason(.NoChecksObserved, "", .None)) }
         s.last.outcome = if blockers.len() > 0 { .Attention } else if bots.len() > 0 && s.q.once { .Pending } else { .Ready }
     }
-    if s.merged is .None { s.last.cursor = .Some(seen.clone()) }
+    if s.merged is .None { s.last.cursor = .Some(if s.last.outcome is .Attention { seen.clone() } else { quiet.clone() }) }
     true
 }
 
 priv fn after_read(mut s: Watch, snap: Snapshot, now: u64, pause: u64) -> Next needs { std.sys.Stdio } fails { Stopped } {
     s.failures = 0
+    s.trouble = .None
     if lags(s.expected, snap) && (s.q.once || now - s.started < s.q.patience.appear) {
         start_memory(mut s, snap)?
         note("waiting for the forge to show the pushed head", mut s.shown)
         s.last.outcome = .Pending
-        s.last.reasons = [reason("head_pending", s.expected.clone() ?? "", .Some(snap.url.clone()))]
+        s.last.reasons = [reason(.HeadPending, s.expected.clone() ?? "", .Some(snap.url.clone()))]
         return if s.q.once { .Done } else { .Pause(std.num.min(s.q.interval, RETRY_WAIT_NS)) }
     }
     let m = remember(mut s, snap)?
     let verdict = if s.landed() { decide_landed(snap) } else { decide(m, snap, s.q.own) }
-    let seen = encode_cursor(s.q.target, advance(m, snap))
+    let next = advance(m, snap)
     s.last = draft(s, m, snap)
     match verdict {
         .Closed => {
             s.last.outcome = .Closed
             s.last.reasons = feedback(m, snap, s.q.own)
-            s.last.cursor = .Some(seen)
+            s.last.cursor = .Some(encode_cursor(s.q.target, next))
             return .Done
         }
         .Merged => {
-            s.last.cursor = .Some(seen)
+            s.last.cursor = .Some(encode_cursor(s.q.target, next))
             s.news = feedback(m, snap, s.q.own)
             if snap.landed is .None {
                 s.last.outcome = .Attention
-                s.last.reasons = [reason("landed_revision_unknown", "", .Some(snap.url.clone()))]
+                s.last.reasons = [reason(.LandedRevisionUnknown, "", .Some(snap.url.clone()))]
                 return .Done
             }
             if m.head != snap.head { s.last.previous = .Some(m.head.clone()) }
@@ -265,24 +297,33 @@ priv fn after_read(mut s: Watch, snap: Snapshot, now: u64, pause: u64) -> Next n
             s.last.outcome = .HeadChanged
             s.last.previous = .Some(previous)
             s.last.unread = []
-            s.last.cursor = .Some(encode_cursor(s.q.target, Memory { head: snap.head.clone(), ..m.clone() }))
+            s.last.cursor = .Some(encode_cursor(s.q.target, Memory { head: snap.head.clone(), told: [], ..m.clone() }))
             return .Done
         }
         .Attention(reasons) => {
-            s.last.outcome = .Attention
-            s.last.reasons = reasons
-            for n in snap.notes { s.last.reasons.push(n.clone()) }
-            s.last.cursor = .Some(seen)
-            return .Done
+            forget_solved(mut s, mut next, reasons)
+            if !knows_already(mut s, reasons) {
+                s.last.outcome = .Attention
+                s.last.reasons = reasons.clone()
+                for n in snap.notes { s.last.reasons.push(n.clone()) }
+                next.told = fingerprints(reasons)
+                s.last.cursor = .Some(encode_cursor(s.q.target, next))
+                return .Done
+            }
         }
         .Waiting(reasons) => {
+            forget_solved(mut s, mut next, reasons)
             note("waiting: ${names(reasons)}", mut s.shown)
             s.hold.signature = ""
             s.last.outcome = .Pending
             s.last.reasons = reasons
         }
-        .Settled { blockers, bots, empty } => {
-            if settle(mut s, snap, seen, blockers, bots, empty, now) { return .Done }
+        .Settled { blockers, notes, bots, empty } => {
+            if !s.landed() { forget_solved(mut s, mut next, blockers) }
+            let quiet = encode_cursor(s.q.target, next)
+            next.told = fingerprints(blockers)
+            let seen = encode_cursor(s.q.target, next)
+            if settle(mut s, snap, seen, quiet, blockers, notes, bots, empty, now) { return .Done }
         }
     }
     if s.q.once { .Done } else { .Pause(pause) }
@@ -333,6 +374,7 @@ priv fn follow(mut s: Watch, w: std.sys.SignalWatcher)
                 }
                 if wake >= s.deadline {
                     s.last.outcome = .Timeout
+                    if s.trouble is .Some(why) { s.last.reasons.push(why.clone()) }
                     return
                 }
             }

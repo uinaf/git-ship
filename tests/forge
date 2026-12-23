@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -I
-import json, os, signal, subprocess, sys, threading, time, urllib.parse
+import json, os, re, signal, subprocess, sys, threading, time, urllib.parse
 d, tool, argv = os.environ["LAB_DIR"], os.path.basename(sys.argv[0]), sys.argv[1:]
 lab = json.load(open(d + "/lab.json"))
 
@@ -29,6 +29,7 @@ if argv[:2] == ["config", "get"]:
 if argv[:3] != ["api", "--hostname", lab["host"]]:
     refuse("wrong host")
 rest = argv[3:]
+headers = False
 if tool == "gh" and rest[0] == "graphql":
     fields = {}
     for flag, pair in zip(rest[1::2], rest[2::2]):
@@ -45,9 +46,14 @@ if tool == "gh" and rest[0] == "graphql":
     if fields.get("threads"):
         key += ":threads=" + fields["threads"]
 else:
+    headers = rest[0] == "-i"
+    rest = rest[headers:]
     if len(rest) != 1 or rest[0].startswith("-"):
         refuse("only plain reads are allowed")
     key = urllib.parse.unquote(rest[0]).replace("per_page=100&", "")
+    if "/members/all?" in key and "user_ids[]=" not in key:
+        refuse("asked for every member")
+    key = re.sub(r"user_ids\[\]=\d+&", "", key)
     if key.endswith(("?page=1", "&page=1")):
         key = key[:-7]
 
@@ -79,4 +85,9 @@ if isinstance(r, dict) and "_exit" in r:
     sys.stderr.write(r.get("_err", ""))
     sys.stdout.write(r.get("_out", ""))
     sys.exit(r["_exit"])
+if headers:
+    size = re.search(r"[?&]page=(\d+)$", key)
+    base, at = (key[:size.start()], int(size[1])) if size else (key, 1)
+    link = f'Link: <https://x/{base}?page={at + 1}>; rel="next", <https://x/>; rel="last"\r\n' if f"{base}{'&' if '?' in base else '?'}page={at + 1}" in step else ""
+    sys.stdout.write(f"HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n{link}\r\n")
 print(json.dumps(r))

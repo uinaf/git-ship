@@ -14,6 +14,8 @@ pub enum ReadError {
 /// Read-only access to one forge through its signed-in command line client.
 pub service Client {
     fn get(path: str) -> std.bytes.Bytes fails { ReadError }
+    /// One page of a list, headers included.
+    fn page(path: str) -> std.bytes.Bytes fails { ReadError }
     /// `text` must be a query. Variables look like `name=value`.
     fn query(text: str, vars: Vec<str>) -> std.bytes.Bytes fails { ReadError }
 }
@@ -30,6 +32,10 @@ pub layer Client.Cli(c: view Caller, w: view std.sys.SignalWatcher): Client need
     fn get(path: str) -> std.bytes.Bytes fails { ReadError } {
         if !is_plain_path(path) { fail .Fatal("refused to read an unusual path") }
         call_client(c, ["api", "--hostname", c.host.clone(), path.clone()], w) catch { e => fail classify(e) }
+    }
+    fn page(path: str) -> std.bytes.Bytes fails { ReadError } {
+        if !is_plain_path(path) { fail .Fatal("refused to read an unusual path") }
+        call_client(c, ["api", "--hostname", c.host.clone(), "-i", path.clone()], w) catch { e => fail classify(e) }
     }
     fn query(text: str, vars: Vec<str>) -> std.bytes.Bytes fails { ReadError } {
         if !text.starts_with("query(") { fail .Fatal("refused to send anything but a query") }
@@ -125,7 +131,7 @@ pub fn find_kind(host: str, project: str, settings: Vec<Setting>, vars: Vec<(str
         }
     }
     if chosen.is_some() { fail Stopped { why: "cannot tell which forge $host runs; set git config --global ship.https://$host.forge to github or gitlab" } }
-    fail Stopped { why: "neither gh nor glab is set up for $host; sign in with one of them first" }
+    fail Stopped { why: "neither gh nor glab is set up for $host; sign in with one of them first, or if it is an SSH alias, choose a remote that names the real host" }
 }
 
 pub fn classify(e: CallError) -> ReadError {
@@ -158,6 +164,31 @@ pub fn client_get<T: std.Json>(path: str) -> T needs { Client } fails { ReadErro
     decode<T>(bytes)?
 }
 
+/// Where the headers end, and whether they name a next page.
+priv fn read_headers(raw: std.bytes.Bytes) -> (u64, bool) fails { ReadError } {
+    let all = raw.view_of()
+    let start: u64 = 0
+    let more = false
+    for i in 0..all.len {
+        if all[i] != '\n' { continue }
+        let line = std.text.from_utf8_lossy(all[start..i]).trim().ascii_lower_str()
+        if start == 0 && !line.starts_with("http/") { break }
+        if line.is_empty() { return (i + 1, more) }
+        if line.starts_with("link:") && line.contains("rel=\"next\"") { more = true }
+        start = i + 1
+    }
+    fail .Transient("the forge client returned no headers")
+}
+
+/// One page, and whether there are more. A page can be short because the forge hid some of its items.
+pub fn client_page<T: std.Json>(path: str) -> (T, bool) needs { Client } fails { ReadError } {
+    let raw = Client.page(path)?
+    let (at, more) = read_headers(raw)?
+    let all = raw.view_of()
+    let got = std.json.decode_bytes<T>(all[at..all.len]) catch { e => fail ReadError.Transient("unexpected forge response: ${plain(e.format(), 200)}") }
+    (got, more)
+}
+
 const PAGE_SIZE: u64 = 100
 const PAGE_LIMIT: u64 = 50
 
@@ -165,16 +196,21 @@ pub fn client_list<T: std.Json>(path: str) -> Vec<T> needs { Client } fails { Re
     let all: Vec<T> = []
     let join = if path.contains("?") { "&" } else { "?" }
     for page in 1..=PAGE_LIMIT {
-        let items = client_get<Vec<T>>("$path${join}per_page=$PAGE_SIZE&page=$page")?
-        let n = items.len()
+        let (items, more) = client_page<Vec<T>>("$path${join}per_page=$PAGE_SIZE&page=$page")?
         for item in move items { all.push(item) }
-        if n < PAGE_SIZE { return all }
+        if !more { return all }
     }
     fail .Fatal("the forge returned more than ${PAGE_SIZE * PAGE_LIMIT} items for one list")
 }
 
 /// The forge said "not found", rather than "not allowed". The client puts the status last.
 pub fn is_absent(why: str) -> bool { why.ascii_lower_str().ends_with("(http 404)") }
+
+/// GitHub's free plan has no branch rules for private repositories, so none can hold a change there.
+pub fn is_unoffered(why: str) -> bool {
+    let text = why.ascii_lower_str()
+    text.contains("upgrade to github") && text.ends_with("(http 403)")
+}
 
 pub fn encoded(text: str) -> str {
     let out = ""

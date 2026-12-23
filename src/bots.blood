@@ -14,9 +14,15 @@ priv fn mentions(body: str, texts: Vec<str>) -> bool {
     false
 }
 
-/// Silences comments the rules cover, and lists a bot as working while its newest comment says so.
+/// Silences comments the rules cover, treats a named account as a bot, and lists a bot as working while its newest comment says so.
 pub fn apply_bot_rules(mut snap: Snapshot, notes: Vec<BotNote>, rules: Vec<BotRule>, head_at: i64) {
     for rule in rules {
+        let people: Vec<Reason> = []
+        for b in snap.blockers {
+            let named = (b.detail.clone() ?? "").ascii_lower_str() == rule.login
+            if b.code == .ReviewRequested && named { add_bot(mut snap, rule.login) } else { people.push(b.clone()) }
+        }
+        snap.blockers = people
         let working: Option<i64> = .None
         let newest: i64 = 0
         let trusted = false

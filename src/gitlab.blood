@@ -33,6 +33,7 @@ struct GlMerge {
     source_project_id: Option<u64>
     target_project_id: Option<u64>
     merge_when_pipeline_succeeds: Option<bool>
+    has_conflicts: Option<bool>
 }
 
 @derive(std.Json)
@@ -51,6 +52,9 @@ struct GlBridge { name: str, status: str, allow_failure: bool, web_url: Option<s
 struct GlReviewer { user: GlUser, state: str }
 
 @derive(std.Json)
+struct GlPosition { new_path: Option<str>, new_line: Option<u64> }
+
+@derive(std.Json)
 struct GlNote {
     id: u64
     body: str
@@ -59,6 +63,7 @@ struct GlNote {
     system: bool
     resolvable: Option<bool>
     resolved: Option<bool>
+    position: Option<GlPosition>
 }
 
 @derive(std.Json)
@@ -72,6 +77,7 @@ struct GlOrigin { path_with_namespace: str }
 
 @derive(std.Json)
 struct GlProject {
+    id: Option<u64>
     web_url: str
     default_branch: Option<str>
     archived: Option<bool>
@@ -115,7 +121,9 @@ struct GlApproval { approvals_required: u64, protected_branches: Vec<GlPattern> 
 
 struct GlRole { me: GlUser, level: u64 }
 
-pub struct GlPeople { viewer: str, insiders: Vec<str>, hidden: bool = false }
+pub struct GlPeople { viewer: str, asked: Vec<u64> = [], insiders: Vec<str> = [], hidden: bool = false }
+
+const AUTHORS_AT_ONCE: u64 = 50
 
 pub fn gitlab_state(status: str, optional: bool) -> State {
     match status {
@@ -126,28 +134,40 @@ pub fn gitlab_state(status: str, optional: bool) -> State {
     }
 }
 
-pub fn gitlab_people(t: Target) -> GlPeople needs { Client } fails { ReadError } {
-    let me = client_get<GlUser>("user")?
-    let insiders: Vec<str> = []
-    let hidden = false
-    match (try client_list<GlMember>("projects/${encoded(t.project)}/members/all")) {
-        .Ok(members) => {
-            for m in members {
-                let trusted = m.access_level >= 30
-                if !trusted && is_bot_name(m.username) {
-                    match (try client_get<GlUser>("users/${m.id}")) {
-                        .Ok(user) => { trusted = user.bot ?? false }
-                        .Err(.Denied(_)) => {}
-                        .Err(e) => fail e
-                    }
-                }
-                if trusted { insiders.push(m.username.clone()) }
-            }
+/// Finds out which of these authors belong to the project. Projects can have thousands of members, so it asks only for these.
+priv fn meet_authors(t: Target, all: Vec<GlDiscussion>, mut people: GlPeople) needs { Client } fails { ReadError } {
+    let fresh: Vec<u64> = []
+    for d in all {
+        for n in d.notes {
+            if n.author.username == people.viewer { continue }
+            let id = n.author.id ?? 0
+            if people.asked.contains(id) { continue }
+            people.asked.push(id)
+            if n.author.username.ascii_lower_str() == "gitlabduo" { people.insiders.push(n.author.username.clone()) } else if id != 0 { fresh.push(id) }
         }
-        .Err(.Denied(_)) => { hidden = true }
-        .Err(e) => fail e
     }
-    GlPeople { viewer: me.username, insiders, hidden }
+    let at: u64 = 0
+    while at < fresh.len() {
+        let query = ""
+        for _i in 0..AUTHORS_AT_ONCE {
+            if at == fresh.len() { break }
+            query.push("${if query.is_empty() { "?" } else { "&" }}user_ids%5B%5D=${fresh[at]}")
+            at += 1
+        }
+        match (try client_list<GlMember>("projects/${encoded(t.project)}/members/all$query")) {
+            .Ok(members) => { for m in members { if is_insider(m)? { people.insiders.push(m.username.clone()) } } }
+            .Err(.Denied(_)) => {
+                people.hidden = true
+                return
+            }
+            .Err(e) => fail e
+        }
+    }
+}
+
+priv fn is_insider(m: GlMember) -> bool needs { Client } fails { ReadError } {
+    if m.access_level >= 30 { return true }
+    is_bot(GlUser { id: .Some(m.id), username: m.username.clone(), bot: .None })?
 }
 
 /// Anyone can call an account "review-bot", so a name is only a reason to ask.
@@ -195,7 +215,133 @@ priv fn children(project: str, own: Option<u64>, pipeline: u64, sha: str) -> Vec
     out
 }
 
-pub fn gitlab_merge(t: Target, number: u64, people: GlPeople, rules: Vec<BotRule>) -> Snapshot needs { Client } fails { ReadError } {
+/// Whether a pipeline ran for this head, and whether it still runs.
+@derive(Copy)
+struct GlProgress { current: bool = false, running: bool = false }
+
+priv fn add_pipeline(mr: GlMerge, project: str, base: str, status: str, mut snap: Snapshot) -> GlProgress needs { Client } fails { ReadError } {
+    let head: str = snap.head.clone()
+    let current = false
+    let running = false
+    if mr.head_pipeline is .Some(p) {
+        let ours = p.sha == head
+        let source = "$project"
+        if p.project_id is .Some(id) { source = "projects/$id" }
+        if !ours {
+            let made = client_get<GlCommit>("$source/repository/commits/${known_sha(p.sha)?}")?
+            ours = made.parent_ids.contains(head)
+        }
+        if ours {
+            current = true
+            let state = gitlab_state(p.status, false)
+            running = state is .Pending
+            if p.status == "skipped" { snap.notes.push(reason(.PipelineSkipped, "pipeline ${p.id}", p.web_url)) } else { snap.checks.push(Check { name: "pipeline ${p.id}", sha: head.clone(), state, url: p.web_url.clone() }) }
+            for j in client_list<GlJob>("$source/pipelines/${p.id}/jobs")? {
+                if j.status == "skipped" { continue }
+                let state = gitlab_state(j.status, j.allow_failure)
+                snap.checks.push(Check { name: j.name.clone(), sha: head.clone(), state, optional: j.allow_failure, url: j.web_url.clone() })
+            }
+            for c in children(source, p.project_id, p.id, head)? { snap.checks.push(c.clone()) }
+        } else {
+            let old = reason(.PipelineOutdated, "pipeline ${p.id} ran for another revision", p.web_url)
+            if status == "mergeable" { snap.notes.push(old) } else { snap.waits.push(old) }
+        }
+    } else {
+        match (try client_list<GlPipeline>("$base/pipelines")) {
+            .Ok(all) => {
+                for p in all {
+                    if p.sha == head {
+                        snap.waits.push(reason(.PipelineStarting, "pipeline ${p.id}", p.web_url))
+                        break
+                    }
+                }
+            }
+            .Err(.Denied(_)) => { snap.required = .None }
+            .Err(e) => fail e
+        }
+    }
+    GlProgress { current, running }
+}
+
+priv fn add_merge_state(status: str, mr: GlMerge, at: GlProgress, mut snap: Snapshot) {
+    let link: Option<str> = .Some(snap.url.clone())
+    let draft = mr.draft ?? false
+    let asked = false
+    let talking = false
+    for b in snap.blockers {
+        if b.code == .ChangesRequested { asked = true }
+        if b.code == .UnresolvedThread || b.code == .UntrustedThread { talking = true }
+    }
+    let computing = status == "unchecked" || status == "checking" || status == "preparing"
+    if status == "conflict" || (!computing && (mr.has_conflicts ?? false)) { snap.urgent.push(reason(.Conflicts, "", link)) }
+    match status {
+        "mergeable" => {}
+        "unchecked" | "checking" | "preparing" | "approvals_syncing" => { snap.waits.push(reason(.MergeStateComputing, status, .None)) }
+        "ci_still_running" => { snap.waits.push(reason(.PipelinePending, "", link)) }
+        "ci_must_pass" if !at.current || at.running => { snap.waits.push(reason(.PipelineMissing, "", link)) }
+        "ci_must_pass" => { snap.blockers.push(reason(.RulesUnmet, "ci must pass", link)) }
+        "draft_status" if draft => {}
+        "conflict" => {}
+        "requested_changes" => { if !asked { snap.blockers.push(reason(.ChangesRequested, "", link)) } }
+        "discussions_not_resolved" if talking => {}
+        "need_rebase" => { snap.blockers.push(reason(.BehindBase, "", link)) }
+        "not_approved" => { snap.blockers.push(reason(.ReviewRequired, "", link)) }
+        other => { snap.blockers.push(reason(.MergeBlocked, other, link)) }
+    }
+}
+
+priv fn add_reviewers(base: str, mut snap: Snapshot) needs { Client } fails { ReadError } {
+    let link: Option<str> = .Some(snap.url.clone())
+    let reviewers = match (try client_list<GlReviewer>("$base/reviewers")) {
+        .Ok(all) => all.clone()
+        .Err(.Denied(_)) => {
+            snap.notes.push(reason(.ReviewsHidden, "the forge did not show who still has to review", link))
+            []
+        }
+        .Err(e) => fail e
+    }
+    for r in reviewers {
+        match r.state {
+            "review_failed" => { snap.notes.push(reason(.ReviewFailed, r.user.username, link)) }
+            "requested_changes" => { snap.blockers.push(reason(.ChangesRequested, r.user.username, link)) }
+            "unreviewed" | "review_started" => {
+                if is_bot(r.user)? { add_bot(mut snap, r.user.username) } else { snap.blockers.push(reason(.ReviewRequested, r.user.username, link)) }
+            }
+            _ => {}
+        }
+    }
+}
+
+priv fn add_talk(all: Vec<GlDiscussion>, people: GlPeople, mut snap: Snapshot) -> Vec<BotNote> fails { ReadError } {
+    let notes: Vec<BotNote> = []
+    let threads: Vec<OpenThread> = []
+    for d in all {
+        let open: Option<OpenThread> = .None
+        let outsiders = false
+        for n in d.notes {
+            let url: Option<str> = .Some("${snap.url}#note_${n.id}")
+            if (n.resolvable ?? false) && !(n.resolved ?? false) {
+                if open is .None {
+                    let at = n.position.clone() ?? GlPosition { new_path: .None, new_line: .None }
+                    open = .Some(OpenThread { author: n.author.username.clone(), path: at.new_path.clone(), line: at.new_line, trusted: true, url: url.clone() })
+                }
+            }
+            if !n.system && !people.insiders.contains(n.author.username) && n.author.username != snap.viewer { outsiders = true }
+            if n.system && !is_review_note(n.body) { continue }
+            let author: str = n.author.username.clone()
+            if !(n.resolvable ?? false) { notes.push(BotNote { id: "${n.id}", at: instant(n.created_at)?, author: author.clone(), body: n.body.clone() }) }
+            snap.activity.push(Activity { id: "${n.id}", at: instant(n.created_at)?, trusted: people.insiders.contains(author), author, url })
+        }
+        if open is .Some(found) {
+            found.trusted = !outsiders
+            threads.push(found)
+        }
+    }
+    add_threads(mut snap.blockers, threads)
+    notes
+}
+
+pub fn gitlab_merge(t: Target, number: u64, mut people: GlPeople, rules: Vec<BotRule>) -> Snapshot needs { Client } fails { ReadError } {
     let project = "projects/${encoded(t.project)}"
     let base = "$project/merge_requests/$number"
     let mr = client_get<GlMerge>(base)?
@@ -218,84 +364,18 @@ pub fn gitlab_merge(t: Target, number: u64, people: GlPeople, rules: Vec<BotRule
             snap.source = .Some(Source { name: name.clone(), kept })
         }
     }
+    let talk = client_list<GlDiscussion>("$base/discussions")?
+    meet_authors(t, talk, mut people)?
+    let notes = add_talk(talk, people, mut snap)?
     if !(life is .Open) { return snap }
     let link: Option<str> = .Some(mr.web_url.clone())
-    if mr.draft ?? false { snap.blockers.push(reason("draft", "", link)) }
+    if mr.draft ?? false { snap.blockers.push(reason(.Draft, "", link)) }
 
     let status: str = mr.detailed_merge_status.clone() ?? "unknown"
-    let current = false
-    let running = false
-    if mr.head_pipeline is .Some(p) {
-        let ours = p.sha == head
-        let source = "$project"
-        if p.project_id is .Some(id) { source = "projects/$id" }
-        if !ours {
-            let made = client_get<GlCommit>("$source/repository/commits/${known_sha(p.sha)?}")?
-            ours = made.parent_ids.contains(head)
-        }
-        if ours {
-            current = true
-            let state = gitlab_state(p.status, false)
-            running = state is .Pending
-            if p.status == "skipped" { snap.notes.push(reason("pipeline_skipped", "pipeline ${p.id}", p.web_url)) } else { snap.checks.push(Check { name: "pipeline ${p.id}", sha: head.clone(), state, url: p.web_url.clone() }) }
-            for j in client_list<GlJob>("$source/pipelines/${p.id}/jobs")? {
-                if j.status == "skipped" { continue }
-                let state = gitlab_state(j.status, j.allow_failure)
-                snap.checks.push(Check { name: j.name.clone(), sha: head.clone(), state, optional: j.allow_failure, url: j.web_url.clone() })
-            }
-            for c in children(source, p.project_id, p.id, head)? { snap.checks.push(c.clone()) }
-        } else {
-            let old = reason("pipeline_outdated", "pipeline ${p.id} ran for another revision", p.web_url)
-            if status == "mergeable" { snap.notes.push(old) } else { snap.waits.push(old) }
-        }
-    } else {
-        match (try client_list<GlPipeline>("$base/pipelines")) {
-            .Ok(all) => {
-                for p in all {
-                    if p.sha == head {
-                        snap.waits.push(reason("pipeline_starting", "pipeline ${p.id}", p.web_url))
-                        break
-                    }
-                }
-            }
-            .Err(.Denied(_)) => { snap.required = .None }
-            .Err(e) => fail e
-        }
-    }
-
-    let draft = mr.draft ?? false
-    match status {
-        "mergeable" => {}
-        "unchecked" | "checking" | "preparing" | "approvals_syncing" => { snap.waits.push(reason("merge_state_computing", status, .None)) }
-        "ci_still_running" => { snap.waits.push(reason("pipeline_pending", "", link)) }
-        "ci_must_pass" if !current || running => { snap.waits.push(reason("pipeline_missing", "", link)) }
-        "draft_status" if draft => {}
-        "conflict" => { snap.urgent.push(reason("conflicts", "", link)) }
-        "need_rebase" => { snap.blockers.push(reason("behind_base", "", link)) }
-        "not_approved" => { snap.blockers.push(reason("review_required", "", link)) }
-        other => { snap.blockers.push(reason("merge_blocked", other, link)) }
-    }
-
-    let reviewers = match (try client_list<GlReviewer>("$base/reviewers")) {
-        .Ok(all) => all.clone()
-        .Err(.Denied(_)) => {
-            snap.notes.push(reason("reviews_hidden", "the forge did not show who still has to review", link))
-            []
-        }
-        .Err(e) => fail e
-    }
-    for r in reviewers {
-        match r.state {
-            "review_failed" => { snap.notes.push(reason("review_failed", r.user.username, link)) }
-            "requested_changes" => { snap.blockers.push(reason("changes_requested", r.user.username, link)) }
-            "unreviewed" | "review_started" => {
-                if is_bot(r.user)? { add_bot(mut snap, r.user.username) } else { snap.blockers.push(reason("review_requested", r.user.username, link)) }
-            }
-            _ => {}
-        }
-    }
-
-    if people.hidden { snap.blockers.push(reason("members_hidden", "the forge did not show whose feedback to trust", link)) }
+    let at = add_pipeline(mr, project, base, status, mut snap)?
+    add_reviewers(base, mut snap)?
+    add_merge_state(status, mr, at, mut snap)
+    if people.hidden { snap.blockers.push(reason(.MembersHidden, "the forge did not show whose feedback to trust", link)) }
 
     let awards: Vec<GlAward> = []
     for a in client_list<GlAward>("$base/award_emoji")? { if a.name == "eyes" && is_bot(a.user)? { awards.push(a.clone()) } }
@@ -306,28 +386,25 @@ pub fn gitlab_merge(t: Target, number: u64, people: GlPeople, rules: Vec<BotRule
     }
     for a in awards { if instant(a.created_at)? >= head_at { add_bot(mut snap, a.user.username) } }
 
-    let notes: Vec<BotNote> = []
-    let unresolved: u64 = 0
-    let thread_url: Option<str> = .None
-    for d in client_list<GlDiscussion>("$base/discussions")? {
-        let open = false
-        for n in d.notes {
-            let url: Option<str> = .Some("${mr.web_url}#note_${n.id}")
-            if (n.resolvable ?? false) && !(n.resolved ?? false) {
-                if !open { thread_url = url.clone() }
-                open = true
-            }
-            if n.system && !is_review_note(n.body) { continue }
-            let author: str = n.author.username.clone()
-            if !(n.resolvable ?? false) { notes.push(BotNote { id: "${n.id}", at: instant(n.created_at)?, author: author.clone(), body: n.body.clone() }) }
-            snap.activity.push(Activity { id: "${n.id}", at: instant(n.created_at)?, trusted: people.insiders.contains(author), author, url })
-        }
-        if open { unresolved += 1 }
-    }
-    if unresolved > 0 { snap.blockers.push(reason("unresolved_threads", "$unresolved", thread_url)) }
     apply_bot_rules(mut snap, notes, rules, head_at)
-    if (mr.merge_when_pipeline_succeeds ?? false) && snap.blockers.is_empty() { snap.waits.push(reason("auto_merge", "", link)) }
+    if (mr.merge_when_pipeline_succeeds ?? false) && snap.blockers.is_empty() { snap.waits.push(reason(.AutoMerge, "", link)) }
     snap
+}
+
+@derive(std.Json)
+struct GlMergeHead { iid: u64, state: str, web_url: str, sha: Option<str>, source_project_id: Option<u64> }
+
+/// Looks for the change here, then in the project that this one was forked from.
+pub fn gitlab_change_from(t: Target, branch: str, sha: str) -> Option<Change> needs { Client } fails { ReadError } {
+    let p = client_get<GlProject>("projects/${encoded(t.project)}")?
+    let places: Vec<str> = [t.project.clone()]
+    if p.forked_from_project is .Some(up) { places.push(up.path_with_namespace.clone()) }
+    for place in places {
+        let all = [m.clone() for m in client_get<Vec<GlMergeHead>>("projects/${encoded(place)}/merge_requests?source_branch=${encoded(branch)}&scope=all")? if p.id.is_none() || m.source_project_id == p.id]
+        for m in all { if m.state == "opened" { return .Some(Change { project: place.clone(), number: m.iid, url: m.web_url.clone(), head: m.sha.clone() ?? "", open: true }) } }
+        for m in all { if (m.sha.clone() ?? "") == sha { return .Some(Change { project: place.clone(), number: m.iid, url: m.web_url.clone(), head: sha.clone(), open: false }) } }
+    }
+    .None
 }
 
 pub fn gitlab_commit(t: Target, sha: str, branch: Option<str>, viewer: str) -> Snapshot needs { Client } fails { ReadError } {
@@ -358,10 +435,10 @@ pub fn gitlab_commit(t: Target, sha: str, branch: Option<str>, viewer: str) -> S
     snap
 }
 
-priv fn known_people(t: Target, cache: view std.sync.Shared<std.sync.Mutex<Option<GlPeople>>>) -> GlPeople needs { Client } fails { ReadError } {
+priv fn known_people(cache: view std.sync.Shared<std.sync.Mutex<Option<GlPeople>>>) -> GlPeople needs { Client } fails { ReadError } {
     let known = cache.with_mutex(|mut seen| seen.clone())
     if known is .Some(people) { return people }
-    let people = gitlab_people(t)?
+    let people = GlPeople { viewer: client_get<GlUser>("user")?.username }
     cache.with_mutex(|mut seen| { seen = .Some(people.clone()) })
     people
 }
@@ -405,7 +482,7 @@ priv fn push_rule_barriers(t: Target, role: GlRole, mut out: Landing) needs { Cl
         .Ok(found) => { rule = found.clone() }
         .Err(.Denied(why)) => {
             let absent = is_absent(why) && role.level >= 40
-            if !absent { out.barriers.push(reason("rules_hidden", "the forge did not show the push rules", .None)) }
+            if !absent { out.barriers.push(reason(.RulesHidden, "the forge did not show the push rules", .None)) }
         }
         .Err(e) => fail e
     }
@@ -415,7 +492,7 @@ priv fn push_rule_barriers(t: Target, role: GlRole, mut out: Landing) needs { Cl
     let active = (r.max_file_size ?? 0) > 0
     for x in texts { if !(x.clone() ?? "").is_empty() { active = true } }
     for x in [r.commit_committer_check, r.commit_committer_name_check, r.member_check, r.prevent_secrets, r.reject_non_dco_commits] { if x ?? false { active = true } }
-    if active { out.barriers.push(reason("rule_not_checked", "the project has push rules", .None)) }
+    if active { out.barriers.push(reason(.RuleNotChecked, "the project has push rules", .None)) }
 }
 
 priv fn protected_barriers(t: Target, role: GlRole, mut out: Landing) needs { Client } fails { ReadError } {
@@ -426,16 +503,16 @@ priv fn protected_barriers(t: Target, role: GlRole, mut out: Landing) needs { Cl
         .Err(e) => fail e
     }
     if rules.is_empty() {
-        out.barriers.push(reason("protection_hidden", "the forge did not show how the branch is protected", .None))
+        out.barriers.push(reason(.ProtectionHidden, "the forge did not show how the branch is protected", .None))
         return
     }
     let granted = false
     for p in rules {
         if grants(p.push_access_levels, role) { granted = true }
         if grants(p.merge_access_levels, role) { out.can_merge = true }
-        if p.code_owner_approval_required ?? false { out.barriers.push(reason("review_required", "code owners must approve", .None)) }
+        if p.code_owner_approval_required ?? false { out.barriers.push(reason(.ReviewRequired, "code owners must approve", .None)) }
     }
-    if !granted { out.barriers.push(reason("push_restricted", "no push rule names this account or its role", .None)) }
+    if !granted { out.barriers.push(reason(.PushRestricted, "no push rule names this account or its role", .None)) }
 }
 
 /// A direct push skips the approvals that merge requests need.
@@ -446,12 +523,12 @@ priv fn approval_barriers(t: Target, role: GlRole, mut out: Landing) needs { Cli
                 let here = r.protected_branches.is_empty()
                 for p in r.protected_branches { if covers(p.name, out.branch) { here = true } }
                 if here && r.approvals_required > 0 {
-                    out.barriers.push(reason("review_required", "merge requests need approval", .None))
+                    out.barriers.push(reason(.ReviewRequired, "merge requests need approval", .None))
                     return
                 }
             }
         }
-        .Err(.Denied(why)) => { if !(is_absent(why) && role.level >= 40) { out.barriers.push(reason("rules_hidden", "the forge did not show the approval rules", .None)) } }
+        .Err(.Denied(why)) => { if !(is_absent(why) && role.level >= 40) { out.barriers.push(reason(.RulesHidden, "the forge did not show the approval rules", .None)) } }
         .Err(e) => fail e
     }
 }
@@ -506,8 +583,14 @@ pub fn gitlab_evidence(t: Target, sha: str) -> Option<Vec<Check>> needs { Client
 
 pub layer Forge.GitLab(t: view Target, rules: view Vec<BotRule>): Forge needs { Client } {
     let cache: std.sync.Shared<std.sync.Mutex<Option<GlPeople>>> = std.sync.Shared.new_mutex<Option<GlPeople>>(.None)
-    fn change(number: u64) -> Snapshot fails { ReadError } { gitlab_merge(t, number, known_people(t, cache)?, rules)? }
-    fn commit(sha: str, branch: Option<str>) -> Snapshot fails { ReadError } { gitlab_commit(t, sha, branch, known_people(t, cache)?.viewer)? }
+    fn change(number: u64) -> Snapshot fails { ReadError } {
+        let people = known_people(cache)?
+        let snap = gitlab_merge(t, number, mut people, rules)?
+        cache.with_mutex(|mut seen| { seen = .Some(people.clone()) })
+        snap
+    }
+    fn commit(sha: str, branch: Option<str>) -> Snapshot fails { ReadError } { gitlab_commit(t, sha, branch, known_people(cache)?.viewer)? }
     fn landing(branch: Option<str>) -> Landing fails { ReadError } { gitlab_landing(t, branch)? }
+    fn change_from(branch: str, sha: str) -> Option<Change> fails { ReadError } { gitlab_change_from(t, branch, sha)? }
     fn evidence(sha: str) -> Option<Vec<Check>> fails { ReadError } { gitlab_evidence(t, sha)? }
 }

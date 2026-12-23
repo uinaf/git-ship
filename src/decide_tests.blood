@@ -88,7 +88,7 @@ impl verify.Model<World, Event> for Race {
                     .HeadChanged(_) => .Some(World { knows_b: true, knows_post: s.knows_post || (m.bug is .SwallowPost && s.posted), ..s })
                     .Attention(reasons) => {
                         let told = s.told_post
-                        for r in reasons { if r.code == "feedback" { told = true } }
+                        for r in reasons { if r.code == .Feedback { told = true } }
                         .Some(World { told_post: told, knows_post: s.posted, ..s })
                     }
                     .Settled { .. } => .Some(World { told: if s.head_b { .ReadyB } else { .ReadyA }, ..s })
