@@ -369,14 +369,44 @@ def gh_hidden_rules_are_unknown():
 
 
 @case
+def gh_landed_dispatch_counts():
+    merged = {"graphql:pull:acme/tool:7": pull(A, state="MERGED", mergeCommit={"oid": M})}
+    GH.run([merge(merged, landed(M, runs=[action(), action(2, "failure", event="repository_dispatch", wf=2)]))]).expect(1, "runs_failed")
+
+
+@case
+def gh_free_plan_has_no_rules():
+    free = {"_exit": 1, "_err": "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)\n"}
+    open_ = merge(OPEN, {"repos/acme/tool/rules/branches/main": free})
+    GH.run([gh(pull(A, [run()]), open_)]).expect(0, "ready", [])
+    GH.run([gh(pull(A, [run(conclusion="FAILURE")]), open_)]).expect(1, "attention", ["check_failed"])
+    with Repo() as r:
+        got = {**ghp(r), "repos/acme/tool/rules/branches/main": free, "repos/acme/tool/rulesets?targets=push&includes_parents=true": free}
+        r.plan(got).expect(0, "direct")
+
+
+@case
+def gh_lists_every_open_thread():
+    thread = lambda *posts, **kw: {"isResolved": False, "path": "src/a.c", "line": 4, "comments": {"nodes": list(posts)}, **kw}
+    mine = post("r1", "me", "NONE")
+    many = page([thread(post("t1"), mine), thread(post("t2"), post("t3", "stranger", "NONE"), line=None), {**thread(post("t4")), "isResolved": True}])
+    r = GH.run([gh(pull(A, [run()], reviewThreads=many))]).expect(1, "attention", ["unresolved_thread", "untrusted_thread"])
+    assert [(x["detail"], x["url"]) for x in r.json["reasons"]] == [("rev, src/a.c:4", "https://github.com/c/t1"), ("rev, src/a.c", "https://github.com/c/t2")]
+    GH.run([gh(pull(A, [run(conclusion="FAILURE")], mergeStateStatus="BLOCKED"))]).expect(1, "attention", ["check_failed"])
+    r = GH.run([gh(pull(A, [run(conclusion="FAILURE")], mergeStateStatus="DIRTY", reviewThreads=many))]).expect(1, "attention", ["conflicts", "check_failed", "unresolved_thread", "untrusted_thread"])
+    r = GH.run([gh(pull(A, [run()], reviewThreads=page([thread(post(f"t{i}")) for i in range(25)])))]).expect(1, "attention")
+    assert len(r.json["reasons"]) == 21 and r.json["reasons"][-1]["detail"] == "5 more"
+
+
+@case
 def gh_pages_of_checks_and_threads():
     one = pull(A, [run()], reviewThreads=page([], "t1"))
     one["data"]["repository"]["pullRequest"]["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"] = page([run()], "c1")
     two = pull(A, [run("second", "FAILURE", id=2)], reviewThreads=page([{"isResolved": False, "comments": {"nodes": [post("t")]}}]))
     key = "graphql:pull:acme/tool:7:checks=c1:threads=t1"
-    r = GH.run([gh(one, OPEN, **{key: two})]).expect(1, "attention", ["check_failed"])
+    r = GH.run([gh(one, OPEN, **{key: two})]).expect(1, "attention", ["check_failed", "unresolved_thread"])
     assert key in r.calls
-    GH.run([gh(one, OPEN, **{key: pull(A, [run("second", id=2)], reviewThreads=two["data"]["repository"]["pullRequest"]["reviewThreads"])})]).expect(1, "attention", ["unresolved_threads"])
+    GH.run([gh(one, OPEN, **{key: pull(A, [run("second", id=2)], reviewThreads=two["data"]["repository"]["pullRequest"]["reviewThreads"])})]).expect(1, "attention", ["unresolved_thread"])
     GH.run([gh(one, OPEN, **{key: pull(B, [run("second", id=2)])})]).expect(2)
 
 
@@ -703,7 +733,9 @@ def gl_reviews_and_feedback():
     GL.run([gl(reviewers=[{"user": {"username": "dev"}, "state": "requested_changes"}])]).expect(1, "attention", ["changes_requested"])
     GL.run([gl(reviewers=[{"user": {"username": "dev"}, "state": "unreviewed"}])]).expect(1, "attention", ["review_requested"])
     GL.run([gl(reviewers=[{"user": {"id": 3, "username": "project_9_bot_ab12"}, "state": "unreviewed"}])]).expect(0, "ready", ["bot_reviewing"])
-    GL.run([gl(discussions=[talk(1, resolvable=True, resolved=False)])]).expect(1, "attention", ["unresolved_threads"])
+    r = GL.run([gl(discussions=[talk(1, resolvable=True, resolved=False, position={"new_path": "a.c", "new_line": 9})])]).expect(1, "attention", ["unresolved_thread"])
+    assert r.json["reasons"][0]["detail"] == "dev, a.c:9"
+    GL.run([gl(discussions=[talk(1, "stranger", resolvable=True, resolved=False)])]).expect(1, "attention", ["untrusted_thread"])
     busy = lambda *d: gl(pipe("running"), [job(status="running")], "ci_still_running", discussions=d)
     r = GL.run([busy(), busy(talk(1))]).expect(1, "attention", ["feedback"])
     assert r.json["reasons"][0]["url"].endswith("#note_1")
@@ -720,7 +752,7 @@ def gl_reviews_and_feedback():
 @case
 def gl_long_lists():
     page2 = {MR + "/discussions?page=2": [talk(500, resolvable=True, resolved=False)]}
-    r = GL.run([gl(discussions=[talk(n) for n in range(100)], **page2)]).expect(1, "attention", ["unresolved_threads"])
+    r = GL.run([gl(discussions=[talk(n) for n in range(100)], **page2)]).expect(1, "attention", ["unresolved_thread"])
     assert MR + "/discussions?page=2" in r.calls
 
 
@@ -908,6 +940,7 @@ def gh_eyes_mean_a_bot_is_working():
     assert r.ms >= 250 and r.json["reasons"][0]["detail"] == "reviewer"
     GH.run([gh(p, **eyes("reviewer[bot]", "Bot", "2026-01-02T03:04:04Z"))]).expect(0, "ready", [])
     GH.run([gh(p, **eyes("dev", "User", T0))]).expect(0, "ready", [])
+    GH.run([gh(p, **eyes("greptile-apps[bot]", "User", T0))]).expect(0, "ready", ["bot_reviewing"])
 
 
 @case
@@ -990,6 +1023,9 @@ def gh_bot_rules():
         go(note("b1", "review in progress"), reviews=[note("b2", "x", at="2026-01-02T03:04:06Z", state="COMMENTED")]).expect(1, "attention", ["feedback"])
         go(reviews=[note("b2", "No issues found", state="COMMENTED")]).expect(0, "ready", [])
         go(reviews=[note("b2", "Review in progress", state="COMMENTED")]).expect(0, "ready", ["bot_reviewing"])
+        asked = {"nodes": [{"requestedReviewer": {"__typename": "User", "login": "Review-Bot"}}]}
+        GH.run([gh(pull(A, [run()], reviewRequests=asked))]).expect(1, "attention", ["review_requested"])
+        GH.run([gh(pull(A, [run()], reviewRequests=asked))], at=r).expect(0, "ready", ["bot_reviewing"])
         quiet = go(note("b1", "No issues found", login="review-bot", kind="User")).expect(0, "ready", [])
         assert quiet.json["unread"] == []
         inline = page([{"isResolved": True, "comments": {"nodes": [note("t1", "No issues found")]}}])

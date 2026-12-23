@@ -63,9 +63,8 @@ pub fn decide(m: Memory, snap: Snapshot, own: bool) -> Verdict {
         }
     }
     if failed.len() > 0 {
-        if news > 0 {
-            for b in snap.blockers { if b.code != .RulesUnmet || pending.is_empty() { failed.push(b.clone()) } }
-        }
+        let explained = failed.len() > news || pending.len() > 0
+        for b in snap.blockers { if b.code != .RulesUnmet || !explained { failed.push(b.clone()) } }
         return .Attention(failed)
     }
     for wait in snap.waits { pending.push(wait.clone()) }

@@ -96,7 +96,7 @@ struct GhPosts { nodes: Vec<GhPost> }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-struct GhThread { is_resolved: bool, comments: GhPosts }
+struct GhThread { is_resolved: bool, path: Option<str>, line: Option<u64>, comments: GhPosts }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -356,7 +356,11 @@ priv fn pinned(id: Option<i64>) -> Option<u64> {
 
 priv fn github_rules(t: Target, base: str) -> Vec<Rule> needs { Client } fails { ReadError } {
     let branch = encoded(base)
-    let active = client_list<GhRule>("repos/${t.project}/rules/branches/$branch")?
+    let active: Vec<GhRule> = match (try client_list<GhRule>("repos/${t.project}/rules/branches/$branch")) {
+        .Ok(all) => all.clone()
+        .Err(.Denied(why)) => { if is_unoffered(why) { [] } else { fail .Denied(why.clone()) } }
+        .Err(e) => fail e
+    }
     required_checks(active, client_get<GhBranch>("repos/${t.project}/branches/$branch")?)
 }
 
@@ -449,7 +453,7 @@ priv fn unapproved(t: Target, head: str) -> Option<Vec<Reason>> needs { Client }
 }
 
 const PULL_QUERY: str = """
-query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:String){viewer{__typename login} repository(owner:$$owner,name:$$repo){pullRequest(number:$$number){url state isDraft mergeStateStatus reviewDecision headRefOid baseRefName headRefName headRef{target{oid}} headRepository{nameWithOwner} isInMergeQueue timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT,PULL_REQUEST_COMMIT,HEAD_REF_FORCE_PUSHED_EVENT]){nodes{__typename ...on RemovedFromMergeQueueEvent{reason}}} autoMergeRequest{enabledAt} reactionGroups{content reactors{totalCount}} mergeCommit{oid} potentialMergeCommit{oid parents(first:2){nodes{oid}} statusCheckRollup{contexts(first:100){@CONTEXTS}}} commits(last:1){nodes{commit{oid committedDate statusCheckRollup{contexts(first:100,after:$$checks){@CONTEXTS}}}}} reviewRequests(first:100){nodes{requestedReviewer{__typename ...on User{login} ...on Bot{login} ...on Team{slug} ...on Mannequin{login}}}} reviews(last:100){nodes{@AUTHORED state submittedAt url@BODY}} latestOpinionatedReviews(first:100){nodes{@AUTHORED state url commit{oid}}} comments(last:100){nodes{@AUTHORED publishedAt url@BODY}} reviewThreads(first:100,after:$$threads){pageInfo{hasNextPage endCursor} nodes{isResolved comments(last:50){nodes{@AUTHORED publishedAt url}}}}}}}
+query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:String){viewer{__typename login} repository(owner:$$owner,name:$$repo){pullRequest(number:$$number){url state isDraft mergeStateStatus reviewDecision headRefOid baseRefName headRefName headRef{target{oid}} headRepository{nameWithOwner} isInMergeQueue timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT,PULL_REQUEST_COMMIT,HEAD_REF_FORCE_PUSHED_EVENT]){nodes{__typename ...on RemovedFromMergeQueueEvent{reason}}} autoMergeRequest{enabledAt} reactionGroups{content reactors{totalCount}} mergeCommit{oid} potentialMergeCommit{oid parents(first:2){nodes{oid}} statusCheckRollup{contexts(first:100){@CONTEXTS}}} commits(last:1){nodes{commit{oid committedDate statusCheckRollup{contexts(first:100,after:$$checks){@CONTEXTS}}}}} reviewRequests(first:100){nodes{requestedReviewer{__typename ...on User{login} ...on Bot{login} ...on Team{slug} ...on Mannequin{login}}}} reviews(last:100){nodes{@AUTHORED state submittedAt url@BODY}} latestOpinionatedReviews(first:100){nodes{@AUTHORED state url commit{oid}}} comments(last:100){nodes{@AUTHORED publishedAt url@BODY}} reviewThreads(first:100,after:$$threads){pageInfo{hasNextPage endCursor} nodes{isResolved path line comments(last:50){nodes{@AUTHORED publishedAt url}}}}}}}
 """
 
 /// What all pages of one pull request add up to.
@@ -461,14 +465,13 @@ struct PullRead {
     threads_after: str = ""
     activity: Vec<Activity> = []
     notes: Vec<BotNote> = []
-    unresolved: u64 = 0
-    thread_url: Option<str> = .None
+    threads: Vec<OpenThread> = []
     /// False when the test merge has more checks than one page shows.
     complete: bool = true
 }
 
 /// Adds one page, and says whether there are more.
-priv fn add_page(mut r: PullRead, p: GhPull) -> bool fails { ReadError } {
+priv fn add_page(mut r: PullRead, p: GhPull, viewer: str) -> bool fails { ReadError } {
     let first = r.head.is_empty()
     if first { r.head = known_sha(p.head_ref_oid)? }
     if r.head != p.head_ref_oid { fail .Transient("the head moved while reading") }
@@ -485,8 +488,16 @@ priv fn add_page(mut r: PullRead, p: GhPull) -> bool fails { ReadError } {
     for thread in p.review_threads.nodes {
         add_posts(mut r.activity, thread.comments.nodes)?
         if !thread.is_resolved {
-            r.unresolved += 1
-            if thread.comments.nodes.len() > 0 { r.thread_url = thread.comments.nodes[0].url.clone() }
+            let open = OpenThread { author: "ghost", path: thread.path.clone(), line: thread.line, trusted: true, url: .None }
+            for i in 0..thread.comments.nodes.len() {
+                let post = thread.comments.nodes[i].clone()
+                if i == 0 {
+                    open.author = login(post.author)
+                    open.url = post.url.clone()
+                }
+                if !trusted(post) && login(post.author) != viewer { open.trusted = false }
+            }
+            r.threads.push(open)
         }
     }
     if p.review_threads.page_info.end_cursor is .Some(cursor) { r.threads_after = cursor.clone() }
@@ -525,7 +536,7 @@ priv fn read_pull(t: Target, number: u64, with_bodies: bool, mut r: PullRead) ->
         let data = graphql(t, text, vars)?
         let .Some(repository) = data.repository else { fail .Denied("the repository is not visible") }
         let .Some(p) = repository.pull_request else { fail .Denied("the pull request is not visible") }
-        if !add_page(mut r, p)? { return (login(.Some(data.viewer.clone())), p) }
+        if !add_page(mut r, p, login(.Some(data.viewer.clone())))? { return (login(.Some(data.viewer.clone())), p) }
     }
     fail .Fatal("the pull request has more checks or threads than git-ship reads")
 }
@@ -539,7 +550,7 @@ priv fn add_busy_bots(t: Target, number: u64, p: GhPull, head_at: i64, mut snap:
     for g in p.reaction_groups.clone() ?? [] { if g.content == "EYES" && g.reactors.total_count > 0 { seen = true } }
     if !seen { return }
     for r in client_list<GhReaction>("repos/${t.project}/issues/$number/reactions?content=eyes")? {
-        if r.user is .Some(u) { if u.kind == "Bot" && instant(r.created_at)? >= head_at { add_bot(mut snap, u.login.replace("[bot]", "")) } }
+        if r.user is .Some(u) { if (u.kind == "Bot" || u.login.ends_with("[bot]")) && instant(r.created_at)? >= head_at { add_bot(mut snap, u.login.replace("[bot]", "")) } }
     }
 }
 
@@ -585,7 +596,7 @@ pub fn github_pull(t: Target, number: u64, rules: Vec<BotRule>, cache: view std.
     if p.timeline_items is .Some(items) {
         for last in items.nodes { if last.kind == "RemovedFromMergeQueueEvent" { snap.blockers.push(reason(.QueueRemoved, (last.reason.clone() ?? "").replace("_", " "), link)) } }
     }
-    if r.unresolved > 0 { snap.blockers.push(reason(.UnresolvedThreads, "${r.unresolved}", r.thread_url)) }
+    add_threads(mut snap.blockers, r.threads)
     if p.merge_state_status == "UNKNOWN" { snap.waits.push(reason(.MergeStateComputing, "", .None)) }
     add_busy_bots(t, number, p, r.head_at, mut snap)?
     apply_bot_rules(mut snap, r.notes, rules, r.head_at)
@@ -619,7 +630,7 @@ priv fn pick_pull(project: str, all: Vec<GhPullHead>, sha: str) -> Option<Change
 /// GitHub attaches runs for issues, comments and Dependabot to the tip of the default branch too.
 priv fn from_landing(r: GhRun) -> bool {
     match r.event {
-        "push" | "create" | "release" | "deployment" | "deployment_status" | "page_build" | "registry_package" | "workflow_run" | "merge_group" => true
+        "push" | "create" | "release" | "deployment" | "deployment_status" | "page_build" | "registry_package" | "workflow_run" | "merge_group" | "repository_dispatch" => true
         "dynamic" => !(r.path.clone() ?? "").starts_with("dynamic/dependabot/")
         _ => false
     }
@@ -628,7 +639,7 @@ priv fn from_landing(r: GhRun) -> bool {
 /// Runs that say nothing about the commit, only about an issue or a clock.
 priv fn is_about_commit(r: GhRun) -> bool {
     match r.event {
-        "pull_request" | "pull_request_target" | "pull_request_review" | "workflow_dispatch" | "repository_dispatch" => true
+        "pull_request" | "pull_request_target" | "pull_request_review" | "workflow_dispatch" => true
         _ => from_landing(r)
     }
 }
@@ -751,11 +762,13 @@ pub fn github_landing(t: Target, branch: Option<str>) -> Landing needs { Client 
             rule_barriers(active, mut out)
             out.required = .Some(required_checks(active, got))
         }
+        .Err(.Denied(why)) if is_unoffered(why) => { out.required = .Some(required_checks([], got)) }
         .Err(.Denied(_)) => { out.barriers.push(reason(.RulesHidden, "the forge did not show the branch rules", .None)) }
         .Err(e) => fail e
     }
     match (try client_list<GhRuleset>("repos/${t.project}/rulesets?targets=push&includes_parents=true")) {
         .Ok(sets) => { for s in sets { if s.target == "push" && s.enforcement == "active" { out.barriers.push(reason(.RuleNotChecked, "push ruleset ${s.name}", .None)) } } }
+        .Err(.Denied(why)) if is_unoffered(why) => {}
         .Err(.Denied(_)) => { out.barriers.push(reason(.RulesHidden, "the forge did not show the push rulesets", .None)) }
         .Err(e) => fail e
     }

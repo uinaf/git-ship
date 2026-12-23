@@ -54,6 +54,12 @@ MUTANTS = [
     ("hide a failed optional check", "decide.blood", "if c.state is .Failed { out.push(reason(.OptionalCheckFailed, c.name, c.url)) }", "", "gh_optional_failure_is_ignored_only_with_rules"),
     ("follow a stranger's request from a like-named branch", "gitlab.blood", "if p.id.is_none() || m.source_project_id == p.id]", "if true]", "watch_finds_the_change_for_this_branch"),
     ("suggest a command with a hostile branch name", "survey.blood", "if !is_shell_safe(branch) || !l.can_push", "if !l.can_push", "plan_says_what_comes_next"),
+    ("take a bot's eyes for a person's", "github.blood", '(u.kind == "Bot" || u.login.ends_with("[bot]"))', 'u.kind == "Bot"', "gh_eyes_mean_a_bot_is_working"),
+    ("never call a private repository on the free plan ready", "github.blood", "if is_unoffered(why) { [] } else { fail .Denied(why.clone()) }", "fail .Denied(why.clone())", "gh_free_plan_has_no_rules"),
+    ("take every refusal for a missing feature", "client.blood", 'text.contains("upgrade to github") && ', "", "gh_hidden_rules_are_unknown"),
+    ("hide that an outsider wrote in a thread", "github.blood", "if !trusted(post) && login(post.author) != viewer { open.trusted = false }", "", "gh_lists_every_open_thread"),
+    ("hide blockers behind a failed check", "decide.blood", "if b.code != .RulesUnmet || !explained { failed.push(b.clone()) }", "", "gh_lists_every_open_thread"),
+    ("miss a deployment started by a dispatch", "github.blood", ' | "merge_group" | "repository_dispatch" => true', ' | "merge_group" => true', "gh_landed_dispatch_counts"),
     ("print escapes", "process.blood", "if c >= 32 && ", "if ", "text_output"),
 ]
 lab = threading.Lock()

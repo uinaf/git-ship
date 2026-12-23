@@ -176,6 +176,12 @@ pub fn client_list<T: std.Json>(path: str) -> Vec<T> needs { Client } fails { Re
 /// The forge said "not found", rather than "not allowed". The client puts the status last.
 pub fn is_absent(why: str) -> bool { why.ascii_lower_str().ends_with("(http 404)") }
 
+/// GitHub's free plan has no branch rules for private repositories, so none can hold a change there.
+pub fn is_unoffered(why: str) -> bool {
+    let text = why.ascii_lower_str()
+    text.contains("upgrade to github") && text.ends_with("(http 403)")
+}
+
 pub fn encoded(text: str) -> str {
     let out = ""
     std.url.encode_component(mut out, text)

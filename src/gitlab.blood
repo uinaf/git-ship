@@ -51,6 +51,9 @@ struct GlBridge { name: str, status: str, allow_failure: bool, web_url: Option<s
 struct GlReviewer { user: GlUser, state: str }
 
 @derive(std.Json)
+struct GlPosition { new_path: Option<str>, new_line: Option<u64> }
+
+@derive(std.Json)
 struct GlNote {
     id: u64
     body: str
@@ -59,6 +62,7 @@ struct GlNote {
     system: bool
     resolvable: Option<bool>
     resolved: Option<bool>
+    position: Option<GlPosition>
 }
 
 @derive(std.Json)
@@ -251,6 +255,7 @@ priv fn add_merge_state(status: str, draft: bool, at: GlProgress, mut snap: Snap
         "unchecked" | "checking" | "preparing" | "approvals_syncing" => { snap.waits.push(reason(.MergeStateComputing, status, .None)) }
         "ci_still_running" => { snap.waits.push(reason(.PipelinePending, "", link)) }
         "ci_must_pass" if !at.current || at.running => { snap.waits.push(reason(.PipelineMissing, "", link)) }
+        "ci_must_pass" => { snap.blockers.push(reason(.RulesUnmet, "ci must pass", link)) }
         "draft_status" if draft => {}
         "conflict" => { snap.urgent.push(reason(.Conflicts, "", link)) }
         "need_rebase" => { snap.blockers.push(reason(.BehindBase, "", link)) }
@@ -283,24 +288,30 @@ priv fn add_reviewers(base: str, mut snap: Snapshot) needs { Client } fails { Re
 
 priv fn add_talk(base: str, people: GlPeople, mut snap: Snapshot) -> Vec<BotNote> needs { Client } fails { ReadError } {
     let notes: Vec<BotNote> = []
-    let unresolved: u64 = 0
-    let thread_url: Option<str> = .None
+    let threads: Vec<OpenThread> = []
     for d in client_list<GlDiscussion>("$base/discussions")? {
-        let open = false
+        let open: Option<OpenThread> = .None
+        let outsiders = false
         for n in d.notes {
             let url: Option<str> = .Some("${snap.url}#note_${n.id}")
             if (n.resolvable ?? false) && !(n.resolved ?? false) {
-                if !open { thread_url = url.clone() }
-                open = true
+                if open is .None {
+                    let at = n.position.clone() ?? GlPosition { new_path: .None, new_line: .None }
+                    open = .Some(OpenThread { author: n.author.username.clone(), path: at.new_path.clone(), line: at.new_line, trusted: true, url: url.clone() })
+                }
             }
+            if !n.system && !people.insiders.contains(n.author.username) && n.author.username != snap.viewer { outsiders = true }
             if n.system && !is_review_note(n.body) { continue }
             let author: str = n.author.username.clone()
             if !(n.resolvable ?? false) { notes.push(BotNote { id: "${n.id}", at: instant(n.created_at)?, author: author.clone(), body: n.body.clone() }) }
             snap.activity.push(Activity { id: "${n.id}", at: instant(n.created_at)?, trusted: people.insiders.contains(author), author, url })
         }
-        if open { unresolved += 1 }
+        if open is .Some(found) {
+            found.trusted = !outsiders
+            threads.push(found)
+        }
     }
-    if unresolved > 0 { snap.blockers.push(reason(.UnresolvedThreads, "$unresolved", thread_url)) }
+    add_threads(mut snap.blockers, threads)
     notes
 }
 
