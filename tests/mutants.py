@@ -30,6 +30,9 @@ MUTANTS = [
     ("forget an edited bot comment", "cursor.blood", "for a in snap.activity { if !a.quiet && a.at + OVERLAP_NS", "for a in snap.activity { if a.at + OVERLAP_NS", "gh_bot_rules"),
     ("call a queued change ready", "github.blood", "if p.is_in_merge_queue ?? false {", "if false {", "gh_queue_and_auto_merge"),
     ("offer to delete unmerged work", "checkout.blood", "?? \"\") != change.head {", "?? \"\") == \"\" {", "leftovers_after_a_merge"),
+    ("miss workflows that wait for approval", "decide.blood", "for u in snap.urgent { failed.push(u.clone()) }", "", "gh_workflow_waits_for_approval"),
+    ("pass a skipped pipeline", "gitlab.blood", "if p.status == \"skipped\" { snap.notes", "if false { snap.notes", "gl_skipped_pipeline_is_not_a_pass"),
+    ("ignore push rulesets", "github.blood", "if s.target == \"push\" && ", "if false && ", "plan_hidden_protection_never_allows_a_push"),
     ("print escapes", "process.blood", "if c >= 32 && ", "if ", "text_output"),
 ]
 lab = threading.Lock()

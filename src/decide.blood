@@ -39,6 +39,7 @@ pub fn decide(m: Memory, snap: Snapshot) -> Verdict {
     }
     let news = failed.len()
 
+    for u in snap.urgent { failed.push(u.clone()) }
     let ruled = false
     if snap.required is .Some(rules) {
         ruled = rules.len() > 0

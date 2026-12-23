@@ -176,6 +176,9 @@ struct GhSha { sha: str }
 struct GhBranch { commit: Option<GhSha>, protected: Option<bool>, protection: Option<GhProtection> }
 
 @derive(std.Json)
+struct GhRuleset { name: str, target: str, enforcement: str }
+
+@derive(std.Json)
 struct GhSwitch { enabled: bool }
 
 @derive(std.Json)
@@ -380,6 +383,8 @@ priv fn pull_blockers(p: GhPull, head: str) -> Vec<Reason> {
     for r in p.review_requests.nodes {
         if r.requested_reviewer is .Some(a) {
             if a.kind != "Bot" { out.push(reason("review_requested", login(.Some(a.clone())), link)) }
+        } else {
+            out.push(reason("review_requested", "a reviewer the forge does not show", link))
         }
     }
     match p.merge_state_status {
@@ -390,6 +395,25 @@ priv fn pull_blockers(p: GhPull, head: str) -> Vec<Reason> {
         other => { out.push(reason("merge_blocked", other, link)) }
     }
     out
+}
+
+/// Workflows on a fork's change that a maintainer must approve create no checks at all.
+priv fn unapproved(t: Target, head: str) -> Vec<Reason> needs { Client } fails { ReadError } {
+    let found: Vec<Latest> = []
+    for page in 1..=PAGE_LIMIT {
+        let runs = match (try client_get<GhRuns>("repos/${t.project}/actions/runs?head_sha=$head&per_page=$PAGE_SIZE&page=$page")) {
+            .Ok(got) => got.workflow_runs.clone()
+            .Err(.Denied(_)) => return []
+            .Err(e) => fail e
+        }
+        for r in runs {
+            if r.event != "pull_request" && r.event != "pull_request_target" { continue }
+            let check = Check { name: r.name.clone() ?? "workflow ${r.workflow_id}", sha: head.clone(), state: github_state(r.status, r.conclusion), url: .Some(r.html_url.clone()) }
+            keep_latest(mut found, Latest { key: "${r.workflow_id}\n${r.event}", id: r.id, check })
+        }
+        if runs.len() < PAGE_SIZE { break }
+    }
+    [reason("workflow_approval", f.check.name, f.check.url) for f in found if f.check.state is .Manual]
 }
 
 pub fn github_pull(t: Target, number: u64, rules: Vec<BotRule>) -> Snapshot needs { Client } fails { ReadError } {
@@ -469,6 +493,7 @@ query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:Str
         let link: Option<str> = .Some(p.url.clone())
         snap.mergeable = p.merge_state_status == "CLEAN" || p.merge_state_status == "HAS_HOOKS" || p.merge_state_status == "UNSTABLE"
         snap.blockers = pull_blockers(p, head)
+        snap.urgent = unapproved(t, head)?
         if unresolved > 0 { snap.blockers.push(reason("unresolved_threads", "$unresolved", thread_url)) }
         if p.merge_state_status == "UNKNOWN" { snap.waits.push(reason("merge_state_computing", "", .None)) }
         for r in p.review_requests.nodes {
@@ -602,6 +627,11 @@ pub fn github_landing(t: Target, branch: Option<str>) -> Landing needs { Client 
             out.required = .Some(required_checks(active, got))
         }
         .Err(.Denied(_)) => { out.barriers.push(reason("rules_hidden", "the forge did not show the branch rules", .None)) }
+        .Err(e) => fail e
+    }
+    match (try client_list<GhRuleset>("repos/${t.project}/rulesets?targets=push&includes_parents=true")) {
+        .Ok(sets) => { for s in sets { if s.target == "push" && s.enforcement == "active" { out.barriers.push(reason("rule_not_checked", "push ruleset ${s.name}", .None)) } } }
+        .Err(.Denied(_)) => { out.barriers.push(reason("rules_hidden", "the forge did not show the push rulesets", .None)) }
         .Err(e) => fail e
     }
     let classic: Option<bool> = if got.protection is .Some(p) { p.enabled } else { .None }

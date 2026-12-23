@@ -183,6 +183,7 @@ priv fn settle(mut s: Watch, snap: Snapshot, seen: str, blockers: Vec<Reason>, b
         return false
     }
     s.last.reasons = blockers.clone()
+    for n in snap.notes { s.last.reasons.push(n.clone()) }
     for b in bots { s.last.reasons.push(b.clone()) }
     if s.landed() {
         s.last.outcome = if empty { .NoRunsObserved } else if blockers.len() > 0 { .RunsFailed } else { .RunsPassed }
