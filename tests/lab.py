@@ -1600,6 +1600,9 @@ def gh_who_can_push_is_trusted():
     busy = gh(pull(A, [run(conclusion=None)]))
     GH.run([busy, gh(pull(A, [run()], reviews=review(True), **said))]).expect(1, "attention", ["feedback", "feedback"])
     GH.run([busy, gh(pull(A, [run()], reviews=review(False), **said))]).expect(0, "ready", [])
+    approved = lambda push: gh(pull(A, [run()], reviewDecision="APPROVED", latestOpinionatedReviews={"nodes": [post("r2", "hidden-member", "CONTRIBUTOR", state="APPROVED", commit={"oid": A}, authorCanPushToRepository=push)]}))
+    GH.run([approved(True)]).expect(0, "ready", [])
+    GH.run([approved(False)]).expect(1, "attention", ["approval_outdated"])
 
 
 @case
