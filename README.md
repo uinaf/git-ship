@@ -101,7 +101,8 @@ git config --global --add ship.bot.review-bot.pending 'Review in progress'
 git config --global --add ship.bot.review-bot.ignore 'No issues found'
 ```
 
-The bot's comments that contain the text don't wake `watch`. Case doesn't matter.
+The bot's comments and reviews that contain the text don't wake `watch`. Inline
+review comments always do. Case doesn't matter.
 
 ## What `ready` means
 

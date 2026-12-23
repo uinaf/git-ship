@@ -682,6 +682,12 @@ def gh_bot_rules():
         go(note("b1", "No issues found", login="dev", kind="User", authorAssociation="MEMBER")).expect(1, "attention", ["feedback"])
         go(note("b1", "review in progress"), note("b2", "no issues found", at="2026-01-02T03:04:06Z")).expect(0, "ready", [])
         go(note("b1", "review in progress"), reviews=[note("b2", "x", at="2026-01-02T03:04:06Z", state="COMMENTED")]).expect(1, "attention", ["feedback"])
+        go(reviews=[note("b2", "No issues found", state="COMMENTED")]).expect(0, "ready", [])
+        go(reviews=[note("b2", "Review in progress", state="COMMENTED")]).expect(0, "ready", ["bot_reviewing"])
+        quiet = go(note("b1", "No issues found", login="review-bot", kind="User")).expect(0, "ready", [])
+        assert quiet.json["unread"] == []
+        inline = page([{"isResolved": True, "comments": {"nodes": [note("t1", "No issues found")]}}])
+        GH.run([gh(pull(A, [run(conclusion=None)])), gh(pull(A, [run()], reviewThreads=inline))], at=r).expect(1, "attention", ["feedback"])
         first = GH.run([gh(pull(A, [run()], comments={"nodes": [note("b1", "review in progress")]}))], at=r).expect(0, "ready", ["bot_reviewing"])
         GH.run([gh(pull(A, [run()], comments={"nodes": [note("b1", "Found a bug")]}))], "--since", first.cursor, at=r).expect(1, "attention", ["feedback"])
 
@@ -716,7 +722,9 @@ def leftovers_after_a_merge():
         r.git("switch", "-q", "main")
         assert left(go(kept=False)) == [("local_branch", "topic")]
         r.git("remote", "set-url", "origin", "https://github.com/other/tool")
-        assert left(go(kept=False)) == []
+        assert left(go(kept=False)) == [("local_branch", "topic")]
+        p = pull(r.head, state="MERGED", mergeCommit={"oid": M}, headRefName="topic")
+        assert GH.run([merge({"graphql:pull:acme/tool:7": p}, landed(M, runs=[action()]))]).expect(0, "runs_passed").json["leftovers"] == []
     q = f"{P}/pipelines?sha={M}&ref=main"
     done = gl(state="merged", merge_commit_sha=M, source_branch="topic", source_project_id=12, **{f"{P}/repository/commits/{M}": {"id": M}, q: [pipe("success", 80, M, "push", "main")], q + "&source=parent_pipeline": []})
     there = merge(done, {"projects/12/repository/branches/topic": {"commit": {"id": A}, "protected": False}})

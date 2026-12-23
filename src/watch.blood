@@ -94,7 +94,7 @@ priv fn read(s: Watch) -> Snapshot needs { Forge } fails { ReadError } {
 }
 
 priv fn unread(m: Memory, snap: Snapshot) -> Vec<Reason> {
-    [reason("untrusted_feedback", a.author, a.url) for a in snap.activity if !a.trusted && is_news(m, a, snap.viewer)]
+    [reason("untrusted_feedback", a.author, a.url) for a in snap.activity if !a.trusted && !a.quiet && is_news(m, a, snap.viewer)]
 }
 
 priv fn note(text: str, mut last: str) needs { std.sys.Stdio } {
@@ -274,7 +274,7 @@ pub fn wait(q: Request, started: u64, w: std.sys.SignalWatcher) -> Report
         match next {
             .Done => {
                 if s.merged is .Some(change) {
-                    if exit_code(s.last.outcome) == 0 { s.last.leftovers = leftovers(q.target, change)? }
+                    if exit_code(s.last.outcome) == 0 { s.last.leftovers = leftovers(change) ?? [] }
                 }
                 return s.last
             }

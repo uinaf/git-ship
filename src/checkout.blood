@@ -231,17 +231,11 @@ pub fn read_bot_rules() -> Vec<BotRule> needs { Git } {
 }
 
 /// What a merged change left behind here and on the forge. Nothing is deleted.
-pub fn leftovers(t: Target, change: Snapshot) -> Vec<Reason> needs { Git } fails { Stopped } {
+pub fn leftovers(change: Snapshot) -> Vec<Reason> needs { Git } fails { Stopped } {
     let out: Vec<Reason> = []
     let .Some(source) = change.source else { return out }
     if source.name == change.base { return out }
     if source.kept { out.push(reason("remote_branch", source.name, .None)) }
-    let ours = false
-    for name in (git_maybe(["remote"])? ?? "").lines() {
-        let url = git_maybe(["remote", "get-url", name.clone()])? ?? ""
-        if parse_remote(url) is .Some(p) { if p.host == t.host && p.project.ascii_lower_str() == t.project.ascii_lower_str() { ours = true } }
-    }
-    if !ours { return out }
     let branch = "refs/heads/${source.name}"
     if (git_maybe(["rev-parse", "--verify", "--quiet", branch.clone()])? ?? "") != change.head { return out }
     out.push(reason("local_branch", source.name, .None))

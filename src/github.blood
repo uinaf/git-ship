@@ -304,6 +304,14 @@ priv fn add_posts(mut activity: Vec<Activity>, posts: Vec<GhPost>) fails { ReadE
     }
 }
 
+priv fn add_notes(mut notes: Vec<BotNote>, posts: Vec<GhPost>) fails { ReadError } {
+    for p in posts {
+        let at: str = p.submitted_at.clone() ?? (p.published_at.clone() ?? "")
+        if at.is_empty() { continue }
+        if p.body is .Some(body) { notes.push(BotNote { id: p.id.clone(), at: instant(at)?, author: login(p.author), body: body.clone() }) }
+    }
+}
+
 priv fn pinned(id: Option<i64>) -> Option<u64> {
     match id { .Some(n) => if n > 0 { .Some(n.to_u64()) } else { .None }, .None => .None }
 }
@@ -386,7 +394,7 @@ priv fn pull_blockers(p: GhPull, head: str) -> Vec<Reason> {
 
 pub fn github_pull(t: Target, number: u64, rules: Vec<BotRule>) -> Snapshot needs { Client } fails { ReadError } {
     let query = """
-query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:String){viewer{__typename login} repository(owner:$$owner,name:$$repo){pullRequest(number:$$number){url state isDraft mergeStateStatus reviewDecision headRefOid baseRefName headRefName headRef{target{oid}} isInMergeQueue autoMergeRequest{enabledAt} mergeCommit{oid} potentialMergeCommit{oid parents(first:2){nodes{oid}} statusCheckRollup{contexts(first:100){@CONTEXTS}}} commits(last:1){nodes{commit{oid committedDate statusCheckRollup{contexts(first:100,after:$$checks){@CONTEXTS}}}}} reviewRequests(first:100){nodes{requestedReviewer{__typename ...on User{login} ...on Bot{login} ...on Team{slug} ...on Mannequin{login}}}} reviews(last:100){nodes{@AUTHORED state submittedAt url}} latestOpinionatedReviews(first:100){nodes{@AUTHORED state url commit{oid}}} comments(last:100){nodes{@AUTHORED publishedAt url@BODY}} reviewThreads(first:100,after:$$threads){pageInfo{hasNextPage endCursor} nodes{isResolved comments(last:50){nodes{@AUTHORED publishedAt url}}}}}}}
+query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:String){viewer{__typename login} repository(owner:$$owner,name:$$repo){pullRequest(number:$$number){url state isDraft mergeStateStatus reviewDecision headRefOid baseRefName headRefName headRef{target{oid}} isInMergeQueue autoMergeRequest{enabledAt} mergeCommit{oid} potentialMergeCommit{oid parents(first:2){nodes{oid}} statusCheckRollup{contexts(first:100){@CONTEXTS}}} commits(last:1){nodes{commit{oid committedDate statusCheckRollup{contexts(first:100,after:$$checks){@CONTEXTS}}}}} reviewRequests(first:100){nodes{requestedReviewer{__typename ...on User{login} ...on Bot{login} ...on Team{slug} ...on Mannequin{login}}}} reviews(last:100){nodes{@AUTHORED state submittedAt url@BODY}} latestOpinionatedReviews(first:100){nodes{@AUTHORED state url commit{oid}}} comments(last:100){nodes{@AUTHORED publishedAt url@BODY}} reviewThreads(first:100,after:$$threads){pageInfo{hasNextPage endCursor} nodes{isResolved comments(last:50){nodes{@AUTHORED publishedAt url}}}}}}}
 """
     query = query.replace("@CONTEXTS", CONTEXTS).replace("@AUTHORED", AUTHORED).replace("@BODY", if rules.is_empty() { "" } else { " body" }).trim()
     let checks: Vec<Latest> = []
@@ -431,9 +439,8 @@ query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:Str
         if first {
             add_posts(mut activity, p.reviews.nodes)?
             add_posts(mut activity, p.comments.nodes)?
-            for c in p.comments.nodes {
-                if c.body is .Some(body) { notes.push(BotNote { id: c.id.clone(), at: instant(c.published_at.clone() ?? "")?, author: login(c.author), body: body.clone() }) }
-            }
+            add_notes(mut notes, p.comments.nodes)?
+            add_notes(mut notes, p.reviews.nodes)?
             if p.potential_merge_commit is .Some(merge) {
                 let ours = false
                 if merge.parents is .Some(parents) { for o in parents.nodes { if o.oid == head { ours = true } } }
