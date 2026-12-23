@@ -76,6 +76,7 @@ MUTANTS = [
     ("print a link its cursor does not fit", "watch.blood", ".Some(address(s.q.target, snap.url))", ".Some(snap.url.clone())", "a_renamed_project_keeps_its_cursor"),
     ("land a merged change again", "survey.blood", "if found.merged && found.head == c.head {", "if false {", "plan_knows_a_merged_request"),
     ("let the checkout choose the forge", "settings.blood", "if out.forge.is_none() { if nearest", "if true { if nearest", "plan_knows_a_merged_request"),
+    ("replace a skill its user edited", "install.blood", "if state != .Absent && state != .Outdated { return state }", "", "skill_installs_without_overwriting"),
 ]
 lab = threading.Lock()
 

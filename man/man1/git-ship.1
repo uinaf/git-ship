@@ -6,12 +6,12 @@ git-ship \- plan how a change can land, and watch it until it does
 \fBgit ship plan\fR [\fIoptions\fR]
 \fBgit ship watch\fR [\fIurl\fR] [\fIoptions\fR]
 \fBgit ship status\fR [\fIurl\fR] [\fIoptions\fR]
-\fBgit ship skill\fR | \fBhelp\fR | \fBversion\fR
+\fBgit ship skill\fR [\fIagent\fR] | \fBhelp\fR | \fBversion\fR
 .fi
 .SH DESCRIPTION
 git-ship explains how a commit can land on GitHub or GitLab.
 Then it follows the pull request, merge request or commit until it needs you.
-It only reads.
+It never pushes, merges or comments.
 .PP
 Without a URL, \fBwatch\fR and \fBstatus\fR find the request for the
 current branch.
@@ -26,8 +26,9 @@ Wait until something needs you.
 \fBgit ship status\fR [\fIurl\fR]
 Read it once.
 .TP
-\fBgit ship skill\fR
+\fBgit ship skill\fR [\fIagent\fR]
 Print the agent skill.
+With \fBclaude\fR, \fBcodex\fR or \fBopencode\fR, show whether that agent has it.
 .TP
 \fBgit ship help\fR
 Print a short help text.
@@ -87,6 +88,10 @@ The default is the default branch of the project.
 .TP
 \fB\-\-forge\fR <\fIkind\fR>
 \fBgithub\fR or \fBgitlab\fR, if \fBgh\fR and \fBglab\fR can't tell.
+.TP
+\fB\-\-install\fR
+With \fBgit ship skill\fR, write the skill for that agent.
+It never replaces your own edits or another skill.
 .SH EXIT STATUS
 .TP
 \fB0\fR

@@ -1,0 +1,96 @@
+/// Installs the agent skill without touching anyone else's file.
+namespace gitship
+
+priv const MARK: str = "<!-- git-ship skill "
+
+@derive(Copy, Eq)
+pub enum SkillState { Absent, Current, Outdated, Edited, Unmanaged }
+
+/// The file to install. Its last line holds a digest of the rest, which shows later edits.
+priv fn skill_file() -> str {
+    let text = "${SKILL.trim()}\n"
+    "$text\n${seal(text)}"
+}
+
+priv fn seal(text: str) -> str {
+    let hash = std.crypto.Sha256.new()
+    hash.update(std.bytes.of_str(text))
+    let hex = ""
+    std.enc.push_hex_in(mut hex, hash.finish(), 32, .Lower)
+    "$MARK$hex -->\n"
+}
+
+priv fn folder_of(path: str) -> str { path[0..path.len() - "/SKILL.md".len()].clone() }
+
+/// What stands at `path`, the `SKILL.md` of a skill folder.
+pub fn inspect_skill(path: str) -> SkillState needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = folder_of(path)
+    if !std.sys.Fs.exists(folder)? { return .Absent }
+    if std.sys.Fs.lstat(folder)?.kind != .Dir { return .Unmanaged }
+    if !std.sys.Fs.exists(path)? { return if std.sys.Fs.list(folder)?.is_empty() { .Absent } else { .Unmanaged } }
+    if std.sys.Fs.lstat(path)?.kind != .File { return .Unmanaged }
+    let found = std.sys.Fs.read_text(path) catch { std.Malformed { .. } => return .Unmanaged, _ => ? }
+    if found == skill_file() { return .Current }
+    let parts = found.split("\n$MARK")
+    if parts.len() < 2 { return .Unmanaged }
+    let body = found[0..found.len() - parts[parts.len() - 1].len() - MARK.len() - 1].clone()
+    if found == "$body\n${seal(body)}" { .Outdated } else { .Edited }
+}
+
+/// Writes the skill unless something there is not git-ship's own unchanged copy.
+pub fn install_skill(path: str) -> SkillState needs { std.sys.Fs } fails { std.sys.IoError } {
+    let state = inspect_skill(path)?
+    if state != .Absent && state != .Outdated { return state }
+    std.sys.Fs.make_dir_all(folder_of(path))?
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(skill_file()))?
+    .Current
+}
+
+priv fn home() -> str needs { std.sys.Env } fails { Stopped } {
+    if std.sys.Env.var("HOME") is .Some(dir) && dir.starts_with("/") { return dir }
+    fail Stopped { why: "HOME is not set, so the skill folder is unknown" }
+}
+
+/// The absolute folder that the variable `name` holds, or `below` in the home folder.
+priv fn folder_at(name: str, below: str) -> str needs { std.sys.Env } fails { Stopped } {
+    if std.sys.Env.var(name) is .Some(dir) && dir.starts_with("/") { return dir }
+    "${home()?}/$below"
+}
+
+pub fn skill_path(agent: str) -> str needs { std.sys.Env } fails { Usage, Stopped } {
+    let folder = match agent {
+        "claude" => folder_at("CLAUDE_CONFIG_DIR", ".claude")?
+        "codex" => "${home()?}/.agents"
+        "opencode" => "${folder_at("XDG_CONFIG_HOME", ".config")?}/opencode"
+        _ => fail Usage { why: "want claude, codex or opencode" }
+    }
+    "$folder/skills/git-ship/SKILL.md"
+}
+
+pub fn skill_command(argv: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } fails { Usage, Stopped, std.sys.IoError } {
+    let agent = ""
+    let install = false
+    for a in split_args(argv, ["--install"], [])? {
+        if a.name == "--install" { install = true } else {
+            if !agent.is_empty() { fail Usage { why: "want one agent" } }
+            agent = a.value.clone()
+        }
+    }
+    if agent.is_empty() {
+        if install { fail Usage { why: "--install needs an agent: claude, codex or opencode" } }
+        return "${SKILL.trim()}\n"
+    }
+    let path = skill_path(agent)?
+    let state = if install { install_skill(path)? } else { inspect_skill(path)? }
+    if install && state != .Current {
+        fail Stopped { why: "left $path alone: ${if state == .Edited { "someone edited it" } else { "it is a link, or git-ship didn't write it" }}" }
+    }
+    let next = "install it with: git ship skill $agent --install"
+    match state {
+        .Current => "installed  $path\n"
+        .Absent => "not installed; $next\n"
+        .Outdated => "outdated  $path\n$next\n"
+        .Edited => "edited  $path\ngit-ship won't replace it\n"
+        .Unmanaged => "not git-ship's  $path\ngit-ship won't replace it\n"
+    }
+}
