@@ -205,7 +205,18 @@ pub fn add_threads(mut out: Vec<Reason>, threads: Vec<OpenThread>) {
 }
 
 /// One pull or merge request. It can live in the project that this one was forked from.
-pub struct Change { project: str, number: u64, url: str, head: str, open: bool }
+pub struct Change { project: str, number: u64, url: str, head: str, open: bool, merged: bool }
+
+pub struct OpenedFrom { change: Change, base: str }
+
+pub fn pick_change(all: Vec<OpenedFrom>, sha: str, base: Option<str>) -> Option<Change> fails { ReadError } {
+    let fits = [c.change.clone() for c in all if base is .None || base == .Some(c.base.clone())]
+    let open = [c.clone() for c in fits if c.open]
+    if open.len() > 1 && base is .None { fail .Fatal("several open requests come from this branch; pass a URL") }
+    if open.len() > 0 { return .Some(open[0].clone()) }
+    for c in fits { if c.head == sha { return .Some(c.clone()) } }
+    .None
+}
 
 /// What the watcher needs from a forge. Each read returns one consistent snapshot.
 pub service Forge {
@@ -217,5 +228,6 @@ pub service Forge {
     /// Every check on exactly this commit, or nothing when the forge does not show the commit.
     fn evidence(sha: str) -> Option<Vec<Check>> fails { ReadError }
     /// The open change from this branch, or a finished one that ended at exactly this commit.
-    fn change_from(branch: str, sha: str) -> Option<Change> fails { ReadError }
+    /// Without a `base`, a second open one is an error.
+    fn change_from(branch: str, sha: str, base: Option<str>) -> Option<Change> fails { ReadError }
 }

@@ -22,7 +22,7 @@ pub struct Plan {
     pub checks: Vec<Step> = []
     pub after: Vec<Followup> = []
     pub notes: Vec<Reason> = []
-    /// The open pull or merge request for this branch.
+    /// The open pull or merge request for this branch, or the merged one when nothing is left to land.
     pub change: Option<str> = .None
     /// Commands for this route, in order. git-ship runs none of them.
     pub next: Vec<str> = []
@@ -63,7 +63,7 @@ priv fn next_steps(s: Spot, route: Route, l: Landing, change: Option<Change>) ->
     if route is .Blocked | .NothingToLand { return [] }
     if route is .Direct | .VerifiedFastForward {
         let .Some(to) = shell_word("$head:refs/heads/${l.branch}") else { return [] }
-        return ["git push $remote $to", "git ship watch ${s.commit_url(head)}"]
+        return ["git push $remote $to", "git ship watch ${s.commit_url(head)} --branch $base"]
     }
     let out: Vec<str> = []
     let here: str = s.c.branch.clone() ?? l.branch.clone()
@@ -73,13 +73,19 @@ priv fn next_steps(s: Spot, route: Route, l: Landing, change: Option<Change>) ->
         branch = word
     }
     if change is .Some(open) {
+        if shell_word(open.url) != .Some(open.url.clone()) { return [] }
         if open.head == head { return ["git ship watch ${open.url}"] }
-        return if l.can_push { ["git push -u $remote $branch", "git ship watch ${open.url} --head $head"] } else { [] }
+        return if l.can_branch { ["git push -u $remote $branch", "git ship watch ${open.url} --head $head"] } else { [] }
     }
-    if !l.can_push { return [] }
+    if !l.can_branch { return [] }
     out.push("git push -u $remote $branch")
-    out.push("${s.client} ${if s.kind is .GitHub { "pr create --base" } else { "mr create --target-branch" }} $base")
-    out.push("git ship watch")
+    let alone = s.c.remotes.len() < 2 && l.parent is .None
+    let place = "${s.d.host}/${s.d.project}"
+    out.push(match s.kind {
+        .GitHub => "${s.client} pr create ${if alone { "" } else { "-R $place --head $branch " }}--base $base"
+        .GitLab => "${s.client} mr create ${if alone { "" } else { "-R https://$place --source-branch $branch " }}--target-branch $base"
+    })
+    out.push("git ship watch${if alone { "" } else { " --remote $remote" }}")
     out
 }
 
@@ -110,7 +116,13 @@ pub fn survey(s: Spot, base: Option<str>, now: i64) -> Plan needs { Forge, Git }
     let change: Option<Change> = .None
     if c.branch is .Some(branch) {
         if branch != f.landing.branch {
-            change = Forge.change_from(branch, c.head) catch { e => fail read_failure(e) }
+            change = Forge.change_from(branch, c.head, .Some(f.landing.branch.clone())) catch { e => fail read_failure(e) }
+        }
+    }
+    if change is .Some(found) {
+        if found.merged && found.head == c.head {
+            out.change = web_link(.Some(found.url.clone()))
+            return out
         }
     }
     if change is .Some(found) { if found.open { out.change = web_link(.Some(found.url.clone())) } }
@@ -120,7 +132,7 @@ pub fn survey(s: Spot, base: Option<str>, now: i64) -> Plan needs { Forge, Git }
     if change is .Some(open) {
         if open.project != d.project { out.notes.push(reason(.Fork, "the open request goes to ${open.project}, but this plan is about ${d.project}", .None)) }
     }
-    if !f.landing.can_push { out.notes.push(reason(.NoPushAccess, if change.is_some() || f.landing.parent.is_some() { "" } else { "push to a fork to open the request" }, .None)) }
+    if !f.landing.can_branch { out.notes.push(reason(.NoPushAccess, if change.is_some() || f.landing.parent.is_some() { "" } else { "push to a fork to open the request" }, .None)) }
     if f.landing.required is .None { out.notes.push(reason(.RequirementsUnknown, "the forge did not show which checks are required", .None)) }
 
     out.checks = steps(f)
@@ -144,7 +156,7 @@ pub fn describe_plan(p: Plan) -> str {
     out.push("from  ${p.head.sha}${if p.head.commits is .Some(n) { "  ($n ${if n == 1 { "commit" } else { "commits" }})" } else { "" }}\n")
     out.push("to    ${p.to.project} ${p.to.branch}  ${p.to.sha}\n")
     out.push("as    ${p.to.actor}, through ${plain(p.to.remote, 100)}\n")
-    if p.change is .Some(url) { out.push("open  $url\n") }
+    if p.change is .Some(url) { out.push("${if p.route is .NothingToLand { "done  " } else { "open  " }}$url\n") }
     if !p.routes.is_empty() { out.push("\nroutes\n") }
     for r in p.routes {
         if r.allowed { out.push("  yes  ${words(r.route)}\n") } else {

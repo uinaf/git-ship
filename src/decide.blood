@@ -77,7 +77,22 @@ pub fn decide(m: Memory, snap: Snapshot, own: bool) -> Verdict {
     if snap.required is .None { blockers.push(reason(.RequirementsUnknown, "the forge did not show which checks are required", .Some(snap.url.clone()))) }
     let bots: Vec<Reason> = []
     for b in snap.bots { bots.push(reason(.BotReviewing, b, .None)) }
-    .Settled { blockers, notes: optional_troubles(snap, ruled), bots, empty: snap.checks.len() == 0 }
+    let notes = optional_troubles(snap, ruled)
+    if waits_for_unnamed(blockers, notes) {
+        let running = [n.clone() for n in notes if n.code == .OptionalCheckPending]
+        for b in blockers { if b.code != .RulesUnmet { running.push(b.clone()) } }
+        return .Waiting(running)
+    }
+    .Settled { blockers, notes, bots, empty: snap.checks.len() == 0 }
+}
+
+/// The forge can hold a change for a check that no rule names, such as a required workflow. Then its running checks matter.
+priv fn waits_for_unnamed(blockers: Vec<Reason>, notes: Vec<Reason>) -> bool {
+    let unexplained = false
+    let running = false
+    for b in blockers { if b.code == .RulesUnmet { unexplained = true } }
+    for n in notes { if n.code == .OptionalCheckPending { running = true } }
+    unexplained && running
 }
 
 /// Checks that don't hold the change but didn't pass either.
@@ -88,16 +103,26 @@ priv fn optional_troubles(snap: Snapshot, ruled: bool) -> Vec<Reason> {
         if c.sha != snap.head || (if ruled { named.contains(c.name) } else { !c.optional }) { continue }
         if c.state is .Failed { out.push(reason(.OptionalCheckFailed, c.name, c.url)) }
         if c.state is .Pending { out.push(reason(.OptionalCheckPending, c.name, c.url)) }
+        if c.state is .Manual { out.push(reason(.ManualAction, c.name, c.url)) }
     }
     out
+}
+
+/// A failed check, not only a job that waits for a person.
+pub fn has_failure(reasons: Vec<Reason>) -> bool {
+    for r in reasons { if r.code != .ManualAction { return true } }
+    false
 }
 
 pub fn decide_landed(snap: Snapshot) -> Verdict {
     let failed: Vec<Reason> = []
     let pending: Vec<Reason> = []
     for c in snap.checks { sort_check(c, mut failed, mut pending) }
-    if pending.len() > 0 { return .Waiting(pending) }
-    .Settled { blockers: failed, notes: [], bots: [], empty: snap.checks.len() == 0 }
+    if pending.len() > 0 && !has_failure(failed) {
+        for f in failed { pending.push(f.clone()) }
+        return .Waiting(pending)
+    }
+    .Settled { blockers: failed, notes: pending, bots: [], empty: snap.checks.len() == 0 }
 }
 
 /// Reasons in a form that fits in a cursor.

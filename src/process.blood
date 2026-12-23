@@ -82,12 +82,16 @@ pub fn plain(text: str, limit: u64) -> str {
     out
 }
 
+/// The line that names the HTTP status, because clients print warnings before it.
 priv fn message(err: std.bytes.Bytes) -> str {
+    let first = ""
     for line in std.text.from_utf8_lossy(err.view_of()).lines() {
         let text = plain(line.trim(), 300)
-        if !text.is_empty() && text != "ERROR" { return text }
+        if text.is_empty() || text == "ERROR" { continue }
+        if text.ascii_lower_str().contains("http 4") || text.ascii_lower_str().contains("http 5") { return text }
+        if first.is_empty() { first = text }
     }
-    "no message"
+    if first.is_empty() { "no message" } else { first }
 }
 
 pub fn call(program: str, args: Vec<str>, env: Vec<str>, deadline: u64, w: std.sys.SignalWatcher) -> std.bytes.Bytes

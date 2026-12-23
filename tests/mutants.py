@@ -21,7 +21,7 @@ MUTANTS = [
     ("offer a fork's branch for deletion", "github.blood", "{ ours && o.oid == r.head }", "{ o.oid == r.head }", "leftovers_after_a_merge"),
     ("accept a foreign cursor", "cursor.blood", " || wire.target != t.key()", "", "cursors_are_scoped"),
     ("read one page", "client.blood", "if !more { return all }", "return all", "gl_long_lists"),
-    ("count triage runs as landing runs", "github.blood", "if landed { from_landing(r) }", "if landed { true }", "gh_merge_follows_landed_commit"),
+    ("count triage runs as landing runs", "github.blood", "if landed { from_landing(r, branch) }", "if landed { true }", "gh_merge_follows_landed_commit"),
     ("push past hidden protection", "github.blood", "        .Err(.Denied(_)) => { out.barriers.push(reason(.ProtectionHidden, \"the forge did not show how the branch is protected\", .None)) }", "        .Err(.Denied(_)) => {}", "plan_hidden_protection_never_allows_a_push"),
     ("push past hidden rules", "github.blood", "        .Err(.Denied(_)) => { out.barriers.push(reason(.RulesHidden, \"the forge did not show the branch rules\", .None)) }", "        .Err(.Denied(_)) => { out.required = .Some([]) }", "plan_hidden_protection_never_allows_a_push"),
     ("push through an unknown rule", "github.blood", "other => { out.barriers.push(reason(.RuleNotChecked, other, .None)) }", "_ => {}", "plan_ignores_an_admin_bypass"),
@@ -63,6 +63,19 @@ MUTANTS = [
     ("miss comments at the end of a merge request", "gitlab.blood", "    let notes = add_talk(talk, people, mut snap)?\n    if !(life is .Open) { return snap }", "    if !(life is .Open) { return snap }\n    let notes = add_talk(talk, people, mut snap)?", "gl_feedback_survives_the_end"),
     ("miss a conflict behind a running pipeline", "gitlab.blood", " || (!computing && (mr.has_conflicts ?? false))", "", "gl_names_the_real_blocker"),
     ("print escapes", "process.blood", "if c >= 32 && ", "if ", "text_output"),
+    ("follow another branch's runs", "github.blood", "let here = branch is .None || r.head_branch == branch", "let here = true", "landing_ignores_other_branches"),
+    ("follow a coding agent's runs", "github.blood", " && !path.starts_with(\"dynamic/copilot\")", "", "landing_skips_agents_and_names_cancelled_runs"),
+    ("hide a landed failure behind running jobs", "decide.blood", "if pending.len() > 0 && !has_failure(failed) {", "if pending.len() > 0 {", "landed_failure_is_not_hidden"),
+    ("take a private member for an outsider", "github.blood", "(p.author_can_push_to_repository ?? false) || ", "", "gh_who_can_push_is_trusted"),
+    ("stop early at child pipelines", "gitlab.blood", "if at == CHILD_LIMIT { fail .Fatal(\"there are more child pipelines than git-ship reads\") }", "if at == CHILD_LIMIT { return out }", "gl_child_pipelines_have_an_end"),
+    ("take a request to another branch", "forge.blood", "if base is .None || base == .Some(c.base.clone())]", "]", "plan_matches_the_base"),
+    ("give up on an outage", "watch.blood", "if s.failures == ATTEMPTS && !s.started_well {", "if s.failures == ATTEMPTS {", "an_outage_is_waited_out"),
+    ("believe the first line of an error", "process.blood", "if text.ascii_lower_str().contains(\"http 4\") || text.ascii_lower_str().contains(\"http 5\") { return text }", "", "warnings_do_not_hide_the_error"),
+    ("wake for a silent approval", "github.blood", " || (p.state is .Some(\"APPROVED\") && is_silent(p.body))", "", "approvals_do_not_wake"),
+    ("call a running required workflow a blocker", "decide.blood", "unexplained && running", "false", "gh_required_workflow_is_waited_for"),
+    ("print a link its cursor does not fit", "watch.blood", ".Some(address(s.q.target, snap.url))", ".Some(snap.url.clone())", "a_renamed_project_keeps_its_cursor"),
+    ("land a merged change again", "survey.blood", "if found.merged && found.head == c.head {", "if false {", "plan_knows_a_merged_request"),
+    ("let the checkout choose the forge", "settings.blood", "if out.forge.is_none() { if nearest", "if true { if nearest", "plan_knows_a_merged_request"),
 ]
 lab = threading.Lock()
 

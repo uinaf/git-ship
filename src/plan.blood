@@ -31,6 +31,8 @@ pub struct Landing {
     pub parent: Option<str> = .None
     pub archived: bool = false
     pub can_push: bool = false
+    /// Whether the account may push other branches to this project.
+    pub can_branch: bool = false
     pub can_merge: bool = false
     pub queue: bool = false
     /// Every change must go through the queue.

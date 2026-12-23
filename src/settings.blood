@@ -78,7 +78,7 @@ pub fn prefs_for(all: Vec<Setting>, host: str, project: str) -> Prefs fails { St
         if nearest(all, "keep", host, project, own) is .Some(s) {
             for k in s.value.split(",") { if !k.trim().is_empty() && !out.keep.contains(k.trim()) { out.keep.push(k.trim().clone()) } }
         }
-        if nearest(all, "forge", host, project, own) is .Some(s) { out.forge = .Some(s.value.clone()) }
+        if out.forge.is_none() { if nearest(all, "forge", host, project, own) is .Some(s) { out.forge = .Some(s.value.clone()) } }
     }
     out
 }

@@ -46,7 +46,7 @@ pub fn parse_cursor(text: str, t: Target, now: i64) -> Memory fails { Usage } {
     let body: str = text[3..text.len()].clone()
     let raw = std.enc.base64_decode_vec(body, .UrlNoPad) catch { _ => fail Usage { why: "the cursor is malformed" } }
     let wire = std.json.decode_bytes<Wire>(raw) catch { _ => fail Usage { why: "the cursor is malformed" } }
-    if wire.forge != t.forge.name() || wire.host != t.host || wire.project != t.project || wire.target != t.key() {
+    if wire.forge != t.forge.name() || wire.host != t.host || wire.project.ascii_lower_str() != t.project.ascii_lower_str() || wire.target != t.key() {
         fail Usage { why: "the cursor belongs to another target" }
     }
     if !is_sha(wire.head) || wire.viewer.is_empty() || wire.mark < 0 || wire.mark > now + DAY_NS { fail Usage { why: "the cursor is malformed" } }

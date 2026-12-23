@@ -25,6 +25,7 @@ Options
 Options for watch and status
   --since <cursor>   continue from an earlier report; watch then stays quiet until there is news
   --head <sha>       the commit you just pushed; wait for the forge to show it
+  --branch <name>    the branch a commit was pushed to; ignore runs from elsewhere
   --own              wake for comments from your own account too
   --timeout <time>   stop waiting after this long (watch 30m, status 2m)
   --interval <time>  time between reads (30s)
@@ -107,6 +108,7 @@ pub struct WatchOptions {
     pub remote: Option<str> = .None
     pub since: Option<str> = .None
     pub head: Option<str> = .None
+    pub branch: Option<str> = .None
     pub own: bool = false
     pub json: bool = false
     pub once: bool = false
@@ -118,7 +120,7 @@ pub struct WatchOptions {
 pub fn parse_watch(argv: Vec<str>) -> WatchOptions fails { Usage } {
     let o = WatchOptions { once: argv[0] == "status" }
     if o.once { o.timeout = 120_000_000_000 }
-    for a in split_args(argv, ["--json", "--own"], ["--remote", "--since", "--head", "--timeout", "--interval", "--settle", "--appear", "--bot-wait"])? {
+    for a in split_args(argv, ["--json", "--own"], ["--remote", "--since", "--head", "--branch", "--timeout", "--interval", "--settle", "--appear", "--bot-wait"])? {
         let value = a.value.clone()
         match a.name {
             "" => {
@@ -133,6 +135,7 @@ pub fn parse_watch(argv: Vec<str>) -> WatchOptions fails { Usage } {
                 if !is_sha(value) { fail Usage { why: "--head needs the full SHA" } }
                 o.head = .Some(value)
             }
+            "--branch" => { o.branch = .Some(value) }
             "--timeout" => { o.timeout = time_for(a)? }
             "--interval" => { o.interval = time_for(a)? }
             "--settle" => { o.patience.settle = time_for(a)? }
@@ -141,6 +144,8 @@ pub fn parse_watch(argv: Vec<str>) -> WatchOptions fails { Usage } {
         }
     }
     if o.interval == 0 || o.timeout == 0 { fail Usage { why: "--interval and --timeout must be more than zero" } }
+    let commit = if o.target is .Some(t) { t.subject is .Commit(_) } else { false }
+    if o.branch.is_some() && !commit { fail Usage { why: "--branch needs a commit URL" } }
     if o.target is .Some(t) { if o.head.is_some() && t.subject is .Commit(_) { fail Usage { why: "--head needs a pull or merge request URL" } } }
     o
 }
@@ -148,7 +153,7 @@ pub fn parse_watch(argv: Vec<str>) -> WatchOptions fails { Usage } {
 priv fn request_for(o: WatchOptions, target: Target, now: i64) -> Request fails { Usage } {
     let since: Option<Memory> = .None
     if o.since is .Some(cursor) { since = .Some(parse_cursor(cursor, target, now)?) }
-    Request { target: target.clone(), since, head: o.head.clone(), own: o.own, once: o.once, timeout: o.timeout, interval: o.interval, patience: o.patience }
+    Request { target: target.clone(), since, head: o.head.clone(), branch: o.branch.clone(), own: o.own, once: o.once, timeout: o.timeout, interval: o.interval, patience: o.patience }
 }
 
 /// `shown` is a link the reader already has.
@@ -209,13 +214,18 @@ priv fn locate(q: PlanRequest, settings: Vec<Setting>, vars: Vec<(str, str)>, de
     } else { find_kind(d.host, d.project, settings, vars, deadline, w)? }
     let caller = open_client(kind, d.host, d.project, settings, vars, deadline, w)?
     let t = Target { forge: kind, host: d.host.clone(), project: d.project.clone(), subject: .Commit(c.head.clone()) }
+    caller.tries = 3
     Site { t, spot: Spot { c, d, kind, prefs, client: std.text.join(caller.command, " ") }, caller }
 }
 
 priv fn change_here(s: Spot) -> Change needs { Forge } fails { Stopped } {
     let .Some(branch) = s.c.branch else { fail Stopped { why: "HEAD is not on a branch; pass a URL" } }
-    let found = Forge.change_from(branch, s.c.head) catch { e => fail read_failure(e) }
-    if found is .Some(change) { return change }
+    let names: Vec<str> = [branch.clone()]
+    if s.c.upstream is .Some(name) { if name != branch { names.push(name.clone()) } }
+    for name in names {
+        let found = Forge.change_from(name, s.c.head, .None) catch { e => fail read_failure(e) }
+        if found is .Some(change) { return change }
+    }
     fail Stopped { why: "found no pull or merge request from $branch; open one, or pass a URL" }
 }
 

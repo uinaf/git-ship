@@ -56,11 +56,19 @@ pub struct Checkout {
     pub dirty: Option<bool>
     pub remotes: Vec<Remote>
     pub configured: Option<str>
+    /// What the branch is called on the forge, when Git knows.
+    pub upstream: Option<str>
 }
 
 priv fn setting(key: str) -> Option<str> needs { Git } fails { Stopped } {
     let got = git_maybe(["config", "--get", key.clone()])?
     match got { .Some(text) => if text.is_empty() || text == "." { .None } else { .Some(text) }, .None => .None }
+}
+
+priv fn upstream(branch: Option<str>) -> Option<str> needs { Git } fails { Stopped } {
+    let .Some(b) = branch else { return .None }
+    let .Some(name) = setting("branch.$b.merge")? else { return .None }
+    if name.starts_with("refs/heads/") { .Some(name[11..name.len()].clone()) } else { .None }
 }
 
 priv fn push_remote(branch: Option<str>) -> Option<str> needs { Git } fails { Stopped } {
@@ -98,6 +106,7 @@ pub fn read_checkout() -> Checkout needs { Git } fails { Stopped } {
         dirty: is_dirty()?
         remotes
         configured: push_remote(branch)?
+        upstream: upstream(branch)?
         branch
     }
 }
@@ -159,6 +168,7 @@ pub fn choose_remote(c: Checkout, asked: Option<str>) -> Destination fails { Sto
     let want: Option<str> = if asked.is_some() { asked.clone() } else { c.configured.clone() }
     if want is .Some(name) {
         for r in c.remotes { if r.name == name { return destination(r)? } }
+        if parse_remote(name) is .Some(_) { return destination(Remote { name: name.clone(), urls: [name.clone()] })? }
         fail Stopped { why: "there is no remote named $name; see git remote -v" }
     }
     if c.remotes.is_empty() { fail Stopped { why: "this checkout has no remote" } }
