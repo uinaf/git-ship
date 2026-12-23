@@ -9,12 +9,13 @@ pub enum Verdict {
     Settled { blockers: Vec<Reason>, bots: Vec<Reason>, empty: bool }
 }
 
+/// The forge doesn't say which app set a status. If it was the wrong one, the merge state says so.
 priv fn satisfies(rule: Rule, c: Check, snap: Snapshot) -> bool {
     if !c.eligible || c.sha != snap.head || c.name != rule.name { return false }
     match (rule.producer, c.producer) {
         (.None, _) => true
         (.Some(want), .Some(got)) => want == got
-        (.Some(_), .None) => snap.mergeable
+        (.Some(_), .None) => true
     }
 }
 
@@ -27,16 +28,18 @@ priv fn sort_check(c: Check, mut failed: Vec<Reason>, mut pending: Vec<Reason>) 
     }
 }
 
-pub fn decide(m: Memory, snap: Snapshot) -> Verdict {
+/// New comments and reviews that should wake someone. The signed-in account's own count only when asked for.
+pub fn feedback(m: Memory, snap: Snapshot, own: bool) -> Vec<Reason> {
+    [reason("feedback", a.author, a.url) for a in snap.activity if !a.quiet && is_news(m, a) && (if a.author == snap.viewer { own } else { a.trusted })]
+}
+
+pub fn decide(m: Memory, snap: Snapshot, own: bool) -> Verdict {
     if snap.life is .Closed { return .Closed }
     if snap.life is .Merged { return .Merged }
     if m.head != snap.head { return .HeadChanged(m.head.clone()) }
 
-    let failed: Vec<Reason> = []
+    let failed = feedback(m, snap, own)
     let pending: Vec<Reason> = []
-    for a in snap.activity {
-        if a.trusted && !a.quiet && is_news(m, a, snap.viewer) { failed.push(reason("feedback", a.author, a.url)) }
-    }
     let news = failed.len()
 
     for u in snap.urgent { failed.push(u.clone()) }
@@ -66,7 +69,10 @@ pub fn decide(m: Memory, snap: Snapshot) -> Verdict {
         return .Attention(failed)
     }
     for wait in snap.waits { pending.push(wait.clone()) }
-    if pending.len() > 0 { return .Waiting(pending) }
+    if pending.len() > 0 {
+        for b in snap.blockers { if b.code != "rules_unmet" { pending.push(b.clone()) } }
+        return .Waiting(pending)
+    }
 
     let blockers = snap.blockers.clone()
     if snap.required is .None { blockers.push(reason("requirements_unknown", "the forge did not show which checks are required", .Some(snap.url.clone()))) }

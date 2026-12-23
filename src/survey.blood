@@ -29,7 +29,7 @@ pub fn read_failure(e: ReadError) -> Stopped {
         .Cancelled => Stopped { why: "interrupted", code: 130 }
         .TimedOut => Stopped { why: "the forge client did not answer in time" }
         .RateLimited(why) => Stopped { why: "rate limited: $why" }
-        .Transient(why) | .Denied(why) | .Fatal(why) => Stopped { why: why.clone() }
+        .Transient(why) | .Denied(why) | .Unseen(why) | .Fatal(why) => Stopped { why: why.clone() }
     }
 }
 
@@ -49,7 +49,7 @@ priv fn seen(sha: str) -> Option<Vec<Check>> needs { Forge } fails { Stopped } {
     Forge.evidence(sha) catch { e => fail read_failure(e) }
 }
 
-pub fn survey(c: Checkout, d: Destination, kind: ForgeKind, prefs: Prefs, base: Option<str>) -> Plan needs { Forge, Git } fails { Stopped } {
+pub fn survey(c: Checkout, d: Destination, kind: ForgeKind, prefs: Prefs, base: Option<str>, now: i64) -> Plan needs { Forge, Git } fails { Stopped } {
     let landing = Forge.landing(base) catch { e => fail read_failure(e) }
     let distance = measure(c, landing.tip)?
     let evidence = seen(c.head)?
@@ -70,7 +70,7 @@ pub fn survey(c: Checkout, d: Destination, kind: ForgeKind, prefs: Prefs, base: 
     if !landing.can_push { notes.push(reason("no_push_access", "push to a fork to open the request", .None)) }
     if landing.required is .None { notes.push(reason("requirements_unknown", "the forge did not show which checks are required", .None)) }
 
-    let f = Facts { head: c.head.clone(), distance, landing, evidence, earlier, after: tip.checks.clone(), prefs: prefs.clone() }
+    let f = Facts { head: c.head.clone(), now, distance, landing, evidence, earlier, after: tip.checks.clone(), prefs: prefs.clone() }
     let checks = steps(f)
     let all = routes(f, checks)
     Plan {

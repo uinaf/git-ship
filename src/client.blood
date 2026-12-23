@@ -6,6 +6,8 @@ pub enum ReadError {
     RateLimited { why: str }
     Transient { why: str }
     Denied { why: str }
+    /// The project is there, but it does not have this commit yet.
+    Unseen { why: str }
     Fatal { why: str }
 }
 
@@ -170,6 +172,9 @@ pub fn client_list<T: std.Json>(path: str) -> Vec<T> needs { Client } fails { Re
     }
     fail .Fatal("the forge returned more than ${PAGE_SIZE * PAGE_LIMIT} items for one list")
 }
+
+/// The forge said "not found", rather than "not allowed". The client puts the status last.
+pub fn is_absent(why: str) -> bool { why.ascii_lower_str().ends_with("(http 404)") }
 
 pub fn encoded(text: str) -> str {
     let out = ""

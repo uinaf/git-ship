@@ -7,7 +7,7 @@ const SHA_B: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 pub enum Run { Absent, Passed, Failed }
 
 @derive(Eq, Ord, Hash, Copy)
-pub enum Told { Nothing, ReadyA, ReadyB }
+pub enum Told { Nothing, ReadyA, ReadyB, Closed }
 
 @derive(Eq, Ord, Hash, Copy)
 pub struct World {
@@ -15,6 +15,7 @@ pub struct World {
     a: Run
     b: Run
     posted: bool
+    closed: bool
     knows_b: bool
     knows_post: bool
     told_post: bool
@@ -22,10 +23,10 @@ pub struct World {
 }
 
 @derive(Eq, Ord, Hash, Copy)
-pub enum Event { Push, FinishA { ok: bool }, FinishB { ok: bool }, Post, Observe }
+pub enum Event { Push, FinishA { ok: bool }, FinishB { ok: bool }, Post, Close, Observe }
 
 @derive(Copy, Eq)
-pub enum Bug { None, IgnoreSha, SwallowPost }
+pub enum Bug { None, IgnoreSha, SwallowPost, CloseSilently }
 
 @derive(Copy)
 pub struct Race { bug: Bug }
@@ -40,7 +41,7 @@ priv fn add_run(mut checks: Vec<Check>, sha: str, r: Run) {
 
 priv fn seen_by_forge(m: Race, s: World) -> Snapshot {
     let head = head_of(s.head_b)
-    let snap = Snapshot { viewer: "me", url: "", life: .Open, head: head.clone(), mergeable: true, required: .Some([Rule { name: "verify", producer: .Some(1) }]) }
+    let snap = Snapshot { viewer: "me", url: "", life: if s.closed { .Closed } else { .Open }, head: head.clone(), required: .Some([Rule { name: "verify", producer: .Some(1) }]) }
     let blind = m.bug is .IgnoreSha
     add_run(mut snap.checks, if blind { head } else { SHA_A }, s.a)
     add_run(mut snap.checks, if blind { head } else { SHA_B }, s.b)
@@ -50,13 +51,13 @@ priv fn seen_by_forge(m: Race, s: World) -> Snapshot {
 
 impl verify.Named<Event> for Race {
     fn action_name(_m: Self, a: Event) -> str {
-        match a { .Push => "push", .FinishA(_) => "finish_a", .FinishB(_) => "finish_b", .Post => "post", .Observe => "observe" }
+        match a { .Push => "push", .FinishA(_) => "finish_a", .FinishB(_) => "finish_b", .Post => "post", .Close => "close", .Observe => "observe" }
     }
 }
 
 impl verify.Model<World, Event> for Race {
     fn init(_m: Self, mut out: Vec<World>) {
-        out.push(World { head_b: false, a: .Absent, b: .Absent, posted: false, knows_b: false, knows_post: false, told_post: false, told: .Nothing })
+        out.push(World { head_b: false, a: .Absent, b: .Absent, posted: false, closed: false, knows_b: false, knows_post: false, told_post: false, told: .Nothing })
     }
     fn actions(_m: Self, s: World, mut out: Vec<Event>) {
         if !s.head_b { out.push(.Push) }
@@ -64,7 +65,8 @@ impl verify.Model<World, Event> for Race {
             if s.a is .Absent { out.push(.FinishA(ok)) }
             if s.head_b && s.b is .Absent { out.push(.FinishB(ok)) }
         }
-        if !s.posted { out.push(.Post) }
+        if !s.posted && !s.closed { out.push(.Post) }
+        if !s.closed { out.push(.Close) }
         if s.told is .Nothing { out.push(.Observe) }
     }
     fn step(m: Self, s: World, a: Event) -> Option<World> {
@@ -73,11 +75,16 @@ impl verify.Model<World, Event> for Race {
             .FinishA(ok) => .Some(World { a: if ok { .Passed } else { .Failed }, ..s })
             .FinishB(ok) => .Some(World { b: if ok { .Passed } else { .Failed }, ..s })
             .Post => .Some(World { posted: true, ..s })
+            .Close => .Some(World { closed: true, ..s })
             .Observe => {
                 let snap = seen_by_forge(m, s)
                 let seen: Vec<str> = if s.knows_post { ["p"] } else { [] }
                 let memory = Memory { viewer: "me", head: head_of(s.knows_b), seen }
-                match decide(memory, snap) {
+                match decide(memory, snap, false) {
+                    .Closed => {
+                        let told = s.told_post || (!(m.bug is .CloseSilently) && feedback(memory, snap, false).len() > 0)
+                        .Some(World { told: .Closed, told_post: told, knows_post: s.posted, ..s })
+                    }
                     .HeadChanged(_) => .Some(World { knows_b: true, knows_post: s.knows_post || (m.bug is .SwallowPost && s.posted), ..s })
                     .Attention(reasons) => {
                         let told = s.told_post
@@ -103,10 +110,12 @@ test "no order of events gives a false ready or loses feedback" {
     assert explored.space.states_len() > 50
 }
 
-test "the model catches both bugs it is there for" {
+test "the model catches the bugs it is there for" {
     let blind = verify.spec<Race, World, Event>(Race { bug: .IgnoreSha }).try_explore(.{ name: "watch", deadlock: false }).verdict
     let deaf = verify.spec<Race, World, Event>(Race { bug: .SwallowPost }).try_explore(.{ name: "watch", deadlock: false }).verdict
+    let abrupt = verify.spec<Race, World, Event>(Race { bug: .CloseSilently }).try_explore(.{ name: "watch", deadlock: false }).verdict
     verify.assert_all_break([
+        verify.breaks("close_silently", abrupt, op: .Some("state"), kind: .Some(verify.FailureKind.Custom("lost_feedback"))),
         verify.breaks("ignore_sha", blind, op: .Some("state"), kind: .Some(verify.FailureKind.Custom("false_ready"))),
         verify.breaks("swallow_post", deaf, op: .Some("state"), kind: .Some(verify.FailureKind.Custom("lost_feedback"))),
     ])

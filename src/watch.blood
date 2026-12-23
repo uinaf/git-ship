@@ -8,6 +8,7 @@ pub struct Request {
     pub target: Target
     pub since: Option<Memory> = .None
     pub head: Option<str> = .None
+    pub own: bool = false
     pub once: bool = false
     pub timeout: u64 = 1_800_000_000_000
     pub interval: u64 = 30_000_000_000
@@ -60,6 +61,8 @@ struct Watch {
     shown: str = ""
     failures: u64 = 0
     earlier: u64 = 0
+    /// Feedback that arrived just before the merge.
+    news: Vec<Reason> = []
 }
 
 @derive(Copy)
@@ -93,8 +96,13 @@ priv fn read(s: Watch) -> Snapshot needs { Forge } fails { ReadError } {
     }
 }
 
-priv fn unread(m: Memory, snap: Snapshot) -> Vec<Reason> {
-    [reason("untrusted_feedback", a.author, a.url) for a in snap.activity if !a.trusted && !a.quiet && is_news(m, a, snap.viewer)]
+priv fn unread(m: Memory, snap: Snapshot, own: bool) -> Vec<Reason> {
+    let out: Vec<Reason> = []
+    for a in snap.activity {
+        if a.quiet || !is_news(m, a) { continue }
+        if a.author == snap.viewer { if !own { out.push(reason("own_feedback", a.author, a.url)) } } else if !a.trusted { out.push(reason("untrusted_feedback", a.author, a.url)) }
+    }
+    out
 }
 
 priv fn note(text: str, mut last: str) needs { std.sys.Stdio } {
@@ -117,7 +125,7 @@ pub fn lags(expected: Option<str>, snap: Snapshot) -> bool {
     match expected { .Some(want) => snap.life is .Open && snap.head != want, .None => false }
 }
 
-priv fn after_failure(mut s: Watch, e: ReadError, pause: u64) -> Next needs { std.sys.Clock, std.sys.Stdio } fails { Stopped } {
+priv fn after_failure(mut s: Watch, e: ReadError, now: u64, pause: u64) -> Next needs { std.sys.Clock, std.sys.Stdio } fails { Stopped } {
     match e {
         .Cancelled => {
             s.last.outcome = .Interrupted
@@ -132,6 +140,13 @@ priv fn after_failure(mut s: Watch, e: ReadError, pause: u64) -> Next needs { st
             note("rate limited: $why", mut s.shown)
             return .Pause(std.num.max(s.q.interval, RATE_WAIT_NS))
         }
+        .Unseen(why) => {
+            if s.q.once || now - s.hold.started >= s.q.patience.appear { fail Stopped { why: why.clone() } }
+            note("waiting for the forge to show the commit", mut s.shown)
+            s.last.outcome = .Pending
+            s.last.reasons = [reason("commit_pending", "", .None)]
+            return .Pause(std.num.min(s.q.interval, RETRY_WAIT_NS))
+        }
         .Denied(why) | .Fatal(why) => fail Stopped { why: why.clone() }
         .Transient(why) => {
             s.failures += 1
@@ -142,7 +157,8 @@ priv fn after_failure(mut s: Watch, e: ReadError, pause: u64) -> Next needs { st
     .Pause(pause)
 }
 
-priv fn remember(mut s: Watch, snap: Snapshot) -> Memory fails { Stopped } {
+/// The first read decides which comments are old, even while the forge still shows the old head.
+priv fn start_memory(mut s: Watch, snap: Snapshot) fails { Stopped } {
     if s.merged is .None {
         if s.memory is .Some(m) {
             if m.viewer != snap.viewer { fail Stopped { why: "the cursor belongs to another signed-in user" } }
@@ -151,6 +167,10 @@ priv fn remember(mut s: Watch, snap: Snapshot) -> Memory fails { Stopped } {
             for a in snap.activity { if a.author != snap.viewer { s.earlier += 1 } }
         }
     }
+}
+
+priv fn remember(mut s: Watch, snap: Snapshot) -> Memory fails { Stopped } {
+    start_memory(mut s, snap)?
     let .Some(m) = s.memory.clone() else { fail Stopped { why: "no baseline" } }
     if s.expected is .Some(want) {
         m.head = want.clone()
@@ -167,15 +187,27 @@ priv fn draft(s: Watch, m: Memory, snap: Snapshot) -> Report {
     if s.merged is .None {
         out.url = web_link(.Some(snap.url.clone()))
         out.head = .Some(snap.head.clone())
-        out.unread = unread(m, snap)
-        out.cursor = .Some(encode_cursor(s.q.target, m))
+        out.unread = unread(m, snap, s.q.own)
+        out.cursor = .Some(encode_cursor(s.q.target, advance(m, snap)))
     }
     if snap.life is .Merged && snap.landed is .Some(sha) { out.landed = .Some(sha.clone()) }
     out
 }
 
+/// Nothing failed, but a person has to start or approve something.
+priv fn is_waiting(reasons: Vec<Reason>) -> bool {
+    for r in reasons { if r.code != "manual_action" { return false } }
+    true
+}
+
 priv fn settle(mut s: Watch, snap: Snapshot, seen: str, blockers: Vec<Reason>, bots: Vec<Reason>, empty: bool, now: u64) -> bool needs { std.sys.Stdio } {
     let held = holds(mut s.hold, Finished { signature: signature(snap), empty, bots: bots.len() > 0 }, now, s.q.patience)
+    if s.q.once && empty && blockers.is_empty() {
+        s.last.outcome = .Pending
+        s.last.reasons = snap.notes.clone()
+        s.last.reasons.push(reason("no_checks_observed", "", .None))
+        return true
+    }
     if held && !s.q.once {
         note(if empty { "no checks yet" } else if bots.len() > 0 { "settling: ${names(bots)}" } else { "checks finished; settling" }, mut s.shown)
         s.last.outcome = .Pending
@@ -186,7 +218,7 @@ priv fn settle(mut s: Watch, snap: Snapshot, seen: str, blockers: Vec<Reason>, b
     for n in snap.notes { s.last.reasons.push(n.clone()) }
     for b in bots { s.last.reasons.push(b.clone()) }
     if s.landed() {
-        s.last.outcome = if empty { .NoRunsObserved } else if blockers.len() > 0 { .RunsFailed } else { .RunsPassed }
+        s.last.outcome = if empty { .NoRunsObserved } else if blockers.len() > 0 { if is_waiting(blockers) { .Attention } else { .RunsFailed } } else { .RunsPassed }
     } else {
         if empty { s.last.reasons.push(reason("no_checks_observed", "", .None)) }
         s.last.outcome = if blockers.len() > 0 { .Attention } else if bots.len() > 0 && s.q.once { .Pending } else { .Ready }
@@ -197,24 +229,27 @@ priv fn settle(mut s: Watch, snap: Snapshot, seen: str, blockers: Vec<Reason>, b
 
 priv fn after_read(mut s: Watch, snap: Snapshot, now: u64, pause: u64) -> Next needs { std.sys.Stdio } fails { Stopped } {
     s.failures = 0
-    if lags(s.expected, snap) && !s.q.once && now - s.started < s.q.patience.appear {
+    if lags(s.expected, snap) && (s.q.once || now - s.started < s.q.patience.appear) {
+        start_memory(mut s, snap)?
         note("waiting for the forge to show the pushed head", mut s.shown)
         s.last.outcome = .Pending
         s.last.reasons = [reason("head_pending", s.expected.clone() ?? "", .Some(snap.url.clone()))]
-        return .Pause(std.num.min(s.q.interval, RETRY_WAIT_NS))
+        return if s.q.once { .Done } else { .Pause(std.num.min(s.q.interval, RETRY_WAIT_NS)) }
     }
     let m = remember(mut s, snap)?
-    let verdict = if s.landed() { decide_landed(snap) } else { decide(m, snap) }
+    let verdict = if s.landed() { decide_landed(snap) } else { decide(m, snap, s.q.own) }
     let seen = encode_cursor(s.q.target, advance(m, snap))
     s.last = draft(s, m, snap)
     match verdict {
         .Closed => {
             s.last.outcome = .Closed
+            s.last.reasons = feedback(m, snap, s.q.own)
             s.last.cursor = .Some(seen)
             return .Done
         }
         .Merged => {
             s.last.cursor = .Some(seen)
+            s.news = feedback(m, snap, s.q.own)
             if snap.landed is .None {
                 s.last.outcome = .Attention
                 s.last.reasons = [reason("landed_revision_unknown", "", .Some(snap.url.clone()))]
@@ -267,29 +302,38 @@ pub fn wait(q: Request, started: u64, w: std.sys.SignalWatcher) -> Report
     fails { Stopped }
 {
     let s = begin(q, started)
-    let pause = if q.once { std.num.min(q.interval, RETRY_WAIT_NS) } else { q.interval }
+    follow(mut s, w)?
+    for n in s.news { s.last.reasons.push(n.clone()) }
+    s.last
+}
+
+priv fn follow(mut s: Watch, w: std.sys.SignalWatcher)
+    needs { Forge, Git, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
+    fails { Stopped }
+{
+    let pause = if s.q.once { std.num.min(s.q.interval, RETRY_WAIT_NS) } else { s.q.interval }
     loop {
         let next = match (try read(s)) {
             .Ok(snap) => after_read(mut s, snap, std.sys.Clock.now(), pause)?
-            .Err(e) => after_failure(mut s, e, pause)?
+            .Err(e) => after_failure(mut s, e, std.sys.Clock.now(), pause)?
         }
         match next {
             .Done => {
                 if s.merged is .Some(change) {
                     if exit_code(s.last.outcome) == 0 { s.last.leftovers = leftovers(change) ?? [] }
                 }
-                return s.last
+                return
             }
             .ReadAgain => {}
             .Pause(time) => {
                 let wake = std.num.min(s.deadline, std.sys.Clock.now() + time)
                 if interrupted(wake, w)? {
                     s.last.outcome = .Interrupted
-                    return s.last
+                    return
                 }
                 if wake >= s.deadline {
                     s.last.outcome = .Timeout
-                    return s.last
+                    return
                 }
             }
         }
