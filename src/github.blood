@@ -663,8 +663,8 @@ priv fn from_landing(r: GhRun, branch: Option<str>) -> bool {
     let here = branch is .None || r.head_branch == branch
     let path: str = r.path.clone() ?? ""
     match r.event {
-        "push" => here
-        "create" | "release" | "deployment" | "deployment_status" | "page_build" | "registry_package" | "workflow_run" | "merge_group" | "repository_dispatch" => true
+        "push" | "workflow_run" => here
+        "create" | "release" | "deployment" | "deployment_status" | "page_build" | "registry_package" | "merge_group" | "repository_dispatch" => true
         "dynamic" => here && !path.starts_with("dynamic/dependabot/") && !path.starts_with("dynamic/copilot")
         _ => false
     }
