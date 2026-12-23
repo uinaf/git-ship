@@ -165,7 +165,7 @@ priv fn draft(s: Watch, m: Memory, snap: Snapshot) -> Report {
     out.reasons = []
     out.earlier_feedback = s.earlier
     if s.merged is .None {
-        out.url = .Some(snap.url.clone())
+        out.url = web_link(.Some(snap.url.clone()))
         out.head = .Some(snap.head.clone())
         out.unread = unread(m, snap)
         out.cursor = .Some(encode_cursor(s.q.target, m))

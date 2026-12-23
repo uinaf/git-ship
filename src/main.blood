@@ -29,7 +29,7 @@ Options for watch and status
 Options for plan
   --base <branch>    the branch to land on (the default branch)
   --remote <name>    the remote to land through (what git push would use)
-  --forge <kind>     github or gitlab, when the host name doesn't tell
+  --forge <kind>     github or gitlab, if gh and glab can't tell
 
 Exit codes
   0    ready, runs_passed, no_runs_observed, or a plan with a route
@@ -38,7 +38,8 @@ Exit codes
   3    timeout, pending
   130  interrupted
 
-git-ship uses the accounts you signed in to with gh and glab.
+git-ship runs gh and glab as you set them up. To use another command for a URL:
+  git config --global ship.https://github.com/acme.command '<command>'
 """
 
 pub fn parse_time(text: str) -> u64 fails { Usage } {
@@ -62,7 +63,7 @@ pub fn parse_time(text: str) -> u64 fails { Usage } {
 
 pub struct Options { request: Request, json: bool }
 
-pub fn parse_options(argv: Vec<str>) -> Options fails { Usage } {
+pub fn parse_options(argv: Vec<str>, now: i64) -> Options fails { Usage } {
     let once = argv[0] == "status"
     let url: Option<str> = .None
     let since: Option<str> = .None
@@ -105,7 +106,7 @@ pub fn parse_options(argv: Vec<str>) -> Options fails { Usage } {
     if interval == 0 || timeout == 0 { fail Usage { why: "--interval and --timeout must be more than zero" } }
     let target = parse_target(text)?
     let memory: Option<Memory> = .None
-    if since is .Some(cursor) { memory = .Some(parse_cursor(cursor, target)?) }
+    if since is .Some(cursor) { memory = .Some(parse_cursor(cursor, target, now)?) }
     if head.is_some() && target.subject is .Commit(_) { fail Usage { why: "--head needs a pull or merge request URL" } }
     Options { request: Request { target, since: memory, head, once, timeout, interval, patience }, json }
 }
@@ -125,7 +126,7 @@ pub fn describe(r: Report) -> str {
     if r.url is .Some(url) { if !url.is_empty() { out.push("${plain(url, 400)}\n") } }
     if r.previous is .Some(sha) { out.push("previous  $sha\n") }
     if r.head is .Some(sha) { out.push("head      $sha\n") }
-    if r.landed is .Some(sha) { out.push("landed    $sha\n") }
+    if r.landed is .Some(sha) { out.push("landed    ${plain(sha, 64)}\n") }
     for x in r.reasons { line(mut out, "  - ", x) }
     for x in r.unread { line(mut out, "  - ", x) }
     if r.earlier_feedback > 0 { out.push("  - ${r.earlier_feedback} earlier comments or reviews not listed\n") }
@@ -159,6 +160,32 @@ pub fn parse_plan(argv: Vec<str>) -> PlanOptions fails { Usage } {
     out
 }
 
+priv fn choose_kind(host: str, asked: Option<ForgeKind>, prefs: Prefs, vars: Vec<(str, str)>, deadline: u64, w: std.sys.SignalWatcher) -> ForgeKind
+    needs { std.sys.Host }
+    fails { Stopped }
+{
+    if asked is .Some(kind) { return kind }
+    if prefs.forge is .Some(name) { return parse_kind(name) catch { _ => fail Stopped { why: "git config ship.forge must be github or gitlab" } } }
+    find_kind(host, vars, deadline, w)?
+}
+
+priv fn watch(q: Request, started: u64, w: std.sys.SignalWatcher) -> Report needs { std.sys.Host } fails { Stopped } {
+    let t = q.target.clone()
+    let vars = std.sys.Env.vars()
+    let deadline = started + q.timeout
+    provide { Git.Cli(git_env(vars), deadline, w) } {
+        let settings = read_settings()?
+        let rules = bot_rules(settings)
+        let caller = open_client(t.forge, t.host, t.project, settings, vars, deadline, w)?
+        provide { Client.Cli(caller, w) } {
+            match t.forge {
+                .GitHub => provide { Forge.GitHub(t, rules) } { wait(q, started, w)? }
+                .GitLab => provide { Forge.GitLab(t, rules) } { wait(q, started, w)? }
+            }
+        }
+    }
+}
+
 priv fn make_plan(q: PlanRequest, w: std.sys.SignalWatcher) -> Plan needs { std.sys.Host } fails { Stopped } {
     let vars = std.sys.Env.vars()
     let deadline = std.sys.Clock.now() + PLAN_NS
@@ -169,10 +196,11 @@ priv fn make_plan(q: PlanRequest, w: std.sys.SignalWatcher) -> Plan needs { std.
             .Found(to) => to.clone()
             .Unclear(why) => return unclear(c, why)
         }
-        let prefs = read_prefs(d.host, d.project)?
-        let kind = kind_of(d, q.forge, prefs, vars)?
+        let settings = read_settings()?
+        let prefs = prefs_for(settings, d.host, d.project)?
+        let kind = choose_kind(d.host, q.forge, prefs, vars, deadline, w)?
         let t = Target { forge: kind, host: d.host.clone(), project: d.project.clone(), subject: .Commit(c.head.clone()) }
-        let caller = Caller { program: kind.program(), host: d.host.clone(), env: child_env(vars, t), deadline }
+        let caller = open_client(kind, d.host, d.project, settings, vars, deadline, w)?
         let rules: Vec<BotRule> = []
         provide { Client.Cli(caller, w) } {
             match kind {
@@ -214,22 +242,9 @@ priv fn go(argv: Vec<str>) -> u8 needs { std.sys.Host } fails { Usage, Stopped, 
         }
         other => { fail Usage { why: "unknown command $other" } }
     }
-    let options = parse_options(argv)?
-    let q = options.request.clone()
-    let t = q.target.clone()
-    let started = std.sys.Clock.now()
-    let caller = Caller { program: t.forge.program(), host: t.host.clone(), env: child_env(std.sys.Env.vars(), t), deadline: started + q.timeout }
-    let local = git_env(std.sys.Env.vars())
+    let options = parse_options(argv, std.sys.Clock.wall().ns)?
     let w = std.sys.Signals.open([.Int, .Term])?
-    let result = provide { Client.Cli(caller, w) } {
-        provide { Git.Cli(local, caller.deadline, w) } {
-            let rules = read_bot_rules()
-            match t.forge {
-                .GitHub => provide { Forge.GitHub(t, rules) } { try wait(q, started, w) }
-                .GitLab => provide { Forge.GitLab(t, rules) } { try wait(q, started, w) }
-            }
-        }
-    }
+    let result = try watch(options.request, std.sys.Clock.now(), w)
     w.close()?
     match move result {
         .Ok(report) => {

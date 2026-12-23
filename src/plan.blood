@@ -51,6 +51,9 @@ pub struct Facts {
     pub prefs: Prefs = Prefs {}
 }
 
+/// Forge text for the report. Comparisons use the original.
+pub fn Step.clean(s: Step) -> Step { Step { check: plain(s.check, 300), url: web_link(s.url), ..s.clone() } }
+
 priv fn why(code: str, detail: str) -> Reason { reason(code, detail, .None) }
 
 priv fn counts(rule: Rule, c: Check, sha: str) -> bool {
@@ -110,14 +113,14 @@ pub fn steps(f: Facts) -> Vec<Step> {
     let out: Vec<Step> = []
     let named: Vec<str> = []
     for r in rules {
-        out.push(step(r, f))
+        out.push(step(r, f).clean())
         named.push(r.name.clone())
     }
     for c in f.evidence.clone() ?? [] {
         if named.contains(c.name) || c.state is .Passed || c.optional { continue }
         named.push(c.name.clone())
         let waits = c.state is .Pending
-        out.push(Step { check: c.name.clone(), required: false, action: if waits { .Wait } else { .Fix }, why: if waits { "is running on this revision" } else { "did not pass on this revision" }, url: c.url.clone() })
+        out.push(Step { check: c.name.clone(), required: false, action: if waits { .Wait } else { .Fix }, why: if waits { "is running on this revision" } else { "did not pass on this revision" }, url: c.url.clone() }.clean())
     }
     out
 }
@@ -129,7 +132,7 @@ pub fn followups(f: Facts) -> Vec<Followup> {
         if named.contains(c.name) { continue }
         named.push(c.name.clone())
         let word = match c.state { .Passed => "passed", .Failed => "failed", .Pending => "is running", .Manual => "waits for a manual action" }
-        out.push(Followup { check: c.name.clone(), why: "$word on the current base", url: c.url.clone() })
+        out.push(Followup { check: plain(c.name, 300), why: "$word on the current base", url: web_link(c.url) })
     }
     for name in f.prefs.keep {
         if !named.contains(name) { out.push(Followup { check: name.clone(), why: "kept by git config" }) }

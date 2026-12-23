@@ -31,6 +31,7 @@ struct GlMerge {
     head_pipeline: Option<GlPipeline>
     source_branch: Option<str>
     source_project_id: Option<u64>
+    target_project_id: Option<u64>
     merge_when_pipeline_succeeds: Option<bool>
 }
 
@@ -136,7 +137,18 @@ pub fn gitlab_people(t: Target) -> GlPeople needs { Client } fails { ReadError }
     GlPeople { viewer: me.username, insiders, hidden }
 }
 
-priv fn is_bot(u: GlUser) -> bool { (u.bot ?? false) || is_bot_name(u.username) }
+/// Anyone can call an account "review-bot", so a name is only a reason to ask.
+priv fn is_bot(u: GlUser) -> bool needs { Client } fails { ReadError } {
+    if u.bot is .Some(bot) { return bot }
+    if !is_bot_name(u.username) { return false }
+    if u.username.ascii_lower_str() == "gitlabduo" { return true }
+    let .Some(id) = u.id else { return false }
+    match (try client_get<GlUser>("users/$id")) {
+        .Ok(user) => user.bot ?? false
+        .Err(.Denied(_)) => false
+        .Err(e) => fail e
+    }
+}
 
 priv fn is_review_note(body: str) -> bool {
     let text = body.ascii_lower_str()
@@ -153,13 +165,15 @@ pub fn gitlab_merge(t: Target, number: u64, people: GlPeople, rules: Vec<BotRule
     let snap = Snapshot { viewer: people.viewer.clone(), url: mr.web_url.clone(), life, head: head.clone(), base: mr.target_branch.clone() }
     if life is .Merged {
         let landed: str = mr.merge_commit_sha.clone() ?? (mr.squash_commit_sha.clone() ?? head)
-        snap.landed = .Some(landed)
+        snap.landed = .Some(known_sha(landed)?)
         if mr.source_branch is .Some(name) {
-            let from = if mr.source_project_id is .Some(id) { "projects/$id" } else { project }
-            let kept = match (try client_get<GlBranch>("$from/repository/branches/${encoded(name)}")) {
-                .Ok(b) => b.commit.id == head
-                .Err(.Denied(_)) => false
-                .Err(e) => fail e
+            let kept = false
+            if mr.source_project_id == mr.target_project_id {
+                match (try client_get<GlBranch>("$project/repository/branches/${encoded(name)}")) {
+                    .Ok(b) => { kept = b.commit.id == head }
+                    .Err(.Denied(_)) => {}
+                    .Err(e) => fail e
+                }
             }
             snap.source = .Some(Source { name: name.clone(), kept })
         }
@@ -175,7 +189,7 @@ pub fn gitlab_merge(t: Target, number: u64, people: GlPeople, rules: Vec<BotRule
         let source = "$project"
         if p.project_id is .Some(id) { source = "projects/$id" }
         if !ours {
-            let made = client_get<GlCommit>("$source/repository/commits/${p.sha}")?
+            let made = client_get<GlCommit>("$source/repository/commits/${known_sha(p.sha)?}")?
             ours = made.parent_ids.contains(head)
         }
         if ours {
@@ -225,7 +239,7 @@ pub fn gitlab_merge(t: Target, number: u64, people: GlPeople, rules: Vec<BotRule
             "review_failed" => { snap.notes.push(reason("review_failed", r.user.username, link)) }
             "requested_changes" => { snap.blockers.push(reason("changes_requested", r.user.username, link)) }
             "unreviewed" | "review_started" => {
-                if is_bot(r.user) { add_bot(mut snap, r.user.username) } else { snap.blockers.push(reason("review_requested", r.user.username, link)) }
+                if is_bot(r.user)? { add_bot(mut snap, r.user.username) } else { snap.blockers.push(reason("review_requested", r.user.username, link)) }
             }
             _ => {}
         }
@@ -233,7 +247,8 @@ pub fn gitlab_merge(t: Target, number: u64, people: GlPeople, rules: Vec<BotRule
 
     if people.hidden { snap.blockers.push(reason("members_hidden", "the forge did not show whose feedback to trust", link)) }
 
-    let awards = [a.clone() for a in client_list<GlAward>("$base/award_emoji")? if a.name == "eyes" && is_bot(a.user)]
+    let awards: Vec<GlAward> = []
+    for a in client_list<GlAward>("$base/award_emoji")? { if a.name == "eyes" && is_bot(a.user)? { awards.push(a.clone()) } }
     let head_at: i64 = 0
     if !awards.is_empty() || !rules.is_empty() {
         let made = client_get<GlCommit>("$project/repository/commits/$head")?
@@ -333,7 +348,7 @@ priv fn push_rule_barriers(t: Target, role: GlRole, mut out: Landing) needs { Cl
     match (try client_get<Option<GlPushRule>>("projects/${encoded(t.project)}/push_rule")) {
         .Ok(found) => { rule = found.clone() }
         .Err(.Denied(why)) => {
-            let absent = why.contains("404") && role.level >= 40
+            let absent = why.ascii_lower_str().ends_with("(http 404)") && role.level >= 40
             if !absent { out.barriers.push(reason("rules_hidden", "the forge did not show the push rules", .None)) }
         }
         .Err(e) => fail e

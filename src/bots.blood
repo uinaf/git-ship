@@ -9,28 +9,6 @@ pub struct BotRule {
 
 pub struct BotNote { id: str, at: i64, author: str, body: str }
 
-const BOT_KEY: str = "ship.bot."
-
-/// Reads settings such as `git config --global --add ship.bot.review-bot.ignore 'No issues found'`.
-pub fn parse_bot_rules(text: str) -> Vec<BotRule> {
-    let out: Vec<BotRule> = []
-    for line in text.lines() {
-        let .Some(space) = index(line, " ") else { continue }
-        let key: str = line[0..space].clone()
-        let value: str = line[space + 1..line.len()].trim().ascii_lower_str()
-        let pending = key.ends_with(".pending")
-        let tail: u64 = if pending { 8 } else { 7 }
-        if !key.starts_with(BOT_KEY) || value.is_empty() || !(pending || key.ends_with(".ignore")) || key.len() <= BOT_KEY.len() + tail { continue }
-        let name: str = key[BOT_KEY.len()..key.len() - tail].clone()
-        let login = name.ascii_lower_str()
-        let at = out.len()
-        for i in 0..out.len() { if out[i].login == login { at = i } }
-        if at == out.len() { out.push(BotRule { login }) }
-        if pending { out[at].pending.push(value) } else { out[at].ignore.push(value) }
-    }
-    out
-}
-
 priv fn mentions(body: str, texts: Vec<str>) -> bool {
     for t in texts { if body.contains(t) { return true } }
     false

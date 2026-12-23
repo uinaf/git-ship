@@ -47,9 +47,9 @@ the landed commit, then lists the branches and worktrees that are left over.
 git-ship only reads. It works with GitHub and GitLab, including self-hosted
 instances.
 
-There is no service or daemon, and nothing to configure. git-ship calls
-[`gh`](https://cli.github.com) and [`glab`](https://docs.gitlab.com/cli/) with
-the accounts you already use.
+There is no service or daemon, and nothing to configure. git-ship runs
+[`gh`](https://cli.github.com) and [`glab`](https://docs.gitlab.com/cli/) as you
+set them up. It never asks for a token.
 
 ## Install
 
@@ -89,6 +89,21 @@ git ship watch <url> --json             # one JSON object on stdout
 
 **For agents:** `git ship skill` prints a skill you can save, or copy
 [`skills/git-ship`](skills/git-ship/SKILL.md).
+
+## Several accounts
+
+Name the command to run for a host, an owner or one project:
+
+```sh
+git config --global ship.https://github.com/acme.command 'env GH_CONFIG_DIR=/Users/you/.config/gh-work gh'
+```
+
+The longest matching URL wins. git-ship splits the command at spaces and doesn't
+use a shell, so put anything longer in a script.
+
+git-ship only contacts `github.com`, `gitlab.com` and hosts you signed in to with
+`gh` or `glab`, or named in `GH_HOST`, `GITLAB_HOST` or a `command`. A link to
+another host stops with an error.
 
 ## Quiet a noisy bot
 
@@ -140,20 +155,22 @@ git config --global ship.https://github.com/acme.route request        # never pu
 git config --global ship.https://github.com/acme/tool.keep Scan,Deploy # always watch these
 ```
 
-`ship.<url>.forge` names the forge, `github` or `gitlab`, when the host name
-doesn't tell.
+`ship.<url>.forge` names the forge, `github` or `gitlab`, if `gh` and `glab` can't
+tell. A repository's own Git config can make a plan stricter. It can't loosen
+your settings, choose a command or silence a bot.
 
 ## Limits
 
-- Comments from people without write access don't wake it. They are listed by
-  link under `unread`. git-ship never prints comment text.
+- On GitHub, owners, members, collaborators and bots wake it. GitHub doesn't say
+  who can write. On GitLab, it's members who can push and the project's bots.
+  Comments from everyone else are listed by link under `unread`. git-ship never
+  prints comment text.
 - Editing an old comment doesn't wake it.
 - On GitHub it reads the last 100 comments and reviews.
 - `gh` and `glab` don't accept a host with a port, so git-ship doesn't either.
   GitLab under a subfolder, such as `example.com/gitlab`, isn't supported.
-- Tokens in `GH_ENTERPRISE_TOKEN` or `GITLAB_TOKEN` are used for a self-hosted
-  instance only when `GH_HOST` or `GITLAB_HOST` names it. This stops a pasted
-  URL from collecting your token.
+- `plan` skips the check for uncommitted changes in a checkout that sets its own
+  content filters, because looking would run them.
 
 ## Develop
 

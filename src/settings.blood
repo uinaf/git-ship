@@ -1,0 +1,110 @@
+namespace gitship
+
+/// One `ship.*` value from git config. `place` is the part between `ship.` and the name.
+pub struct Setting {
+    pub place: str
+    pub name: str
+    pub value: str
+    /// Set by the person who runs git-ship, not by the checkout they are in.
+    pub own: bool
+}
+
+pub struct Prefs {
+    pub request_only: bool = false
+    pub keep: Vec<str> = []
+    pub forge: Option<str> = .None
+}
+
+pub fn is_own(scope: str) -> bool { scope == "global" || scope == "system" || scope == "command" }
+
+/// Reads the output of `git config --null --show-scope --get-regexp`.
+pub fn parse_settings(text: str) -> Vec<Setting> {
+    let out: Vec<Setting> = []
+    let parts = text.split("\0")
+    let i: u64 = 0
+    while i + 1 < parts.len() {
+        let entry: str = parts[i + 1].clone()
+        let end = index(entry, "\n") ?? entry.len()
+        let key: str = entry[0..end].clone()
+        let value: str = if end < entry.len() { entry[end + 1..entry.len()].trim().clone() } else { "" }
+        let words = key.split(".")
+        if words.len() >= 2 && words[0] == "ship" {
+            let name: str = words[words.len() - 1].clone()
+            let place: str = if words.len() == 2 { "" } else { key[5..key.len() - name.len() - 1].clone() }
+            out.push(Setting { place, name, value, own: is_own(parts[i]) })
+        }
+        i += 2
+    }
+    out
+}
+
+pub fn read_settings() -> Vec<Setting> needs { Git } fails { Stopped } {
+    let result = try Git.ask(["config", "--null", "--show-scope", "--includes", "--get-regexp", "^ship[.]"])
+    match move result {
+        .Ok(text) => parse_settings(text)
+        .Err(.Exit { code: 1, .. }) | .Err(.Start(_)) => []
+        .Err(e) => fail broken(e)
+    }
+}
+
+priv fn covers_place(place: str, host: str, project: str) -> bool {
+    if place.is_empty() { return true }
+    let want = place.replace("https://", "").replace("http://", "").ascii_lower_str()
+    if want.ends_with("/") { want = want[0..want.len() - 1].clone() }
+    if want.ends_with(".git") { want = want[0..want.len() - 4].clone() }
+    let here = "$host/$project".ascii_lower_str()
+    here == want || here.starts_with("$want/")
+}
+
+/// The value with the longest matching URL. The last one wins a tie, as in Git.
+priv fn nearest(all: Vec<Setting>, name: str, host: str, project: str, own: bool) -> Option<Setting> {
+    let out: Option<Setting> = .None
+    for s in all {
+        if s.name != name || s.place.starts_with("bot.") || (own && !s.own) || !covers_place(s.place, host, project) { continue }
+        if out is .Some(before) { if before.place.len() > s.place.len() { continue } }
+        out = .Some(s.clone())
+    }
+    out
+}
+
+/// A checkout can make a plan stricter, but it can't loosen what its user set.
+pub fn prefs_for(all: Vec<Setting>, host: str, project: str) -> Prefs fails { Stopped } {
+    let out = Prefs {}
+    for own in [true, false] {
+        if nearest(all, "route", host, project, own) is .Some(s) {
+            if s.value != "request" && s.value != "auto" { fail Stopped { why: "git config ship.route must be auto or request" } }
+            if s.value == "request" { out.request_only = true }
+        }
+        if nearest(all, "keep", host, project, own) is .Some(s) {
+            for k in s.value.split(",") { if !k.trim().is_empty() && !out.keep.contains(k.trim()) { out.keep.push(k.trim().clone()) } }
+        }
+        if nearest(all, "forge", host, project, own) is .Some(s) { out.forge = .Some(s.value.clone()) }
+    }
+    out
+}
+
+pub struct Override { words: Vec<str>, names_host: bool }
+
+/// The command that replaces `gh` or `glab`. Only its user may choose it, because git-ship runs it.
+pub fn command_for(all: Vec<Setting>, host: str, project: str) -> Option<Override> {
+    let .Some(s) = nearest(all, "command", host, project, true) else { return .None }
+    let words = [w.clone() for w in s.value.split(" ") if !w.is_empty()]
+    if words.is_empty() { .None } else { .Some(Override { words, names_host: !s.place.is_empty() }) }
+}
+
+/// Only the user may silence a bot. A checkout can't.
+pub fn bot_rules(all: Vec<Setting>) -> Vec<BotRule> {
+    let out: Vec<BotRule> = []
+    for s in all {
+        let value = s.value.ascii_lower_str()
+        if !s.own || !s.place.starts_with("bot.") || value.is_empty() || (s.name != "pending" && s.name != "ignore") { continue }
+        let named: str = s.place[4..s.place.len()].clone()
+        let login = named.ascii_lower_str()
+        if login.is_empty() { continue }
+        let at = out.len()
+        for i in 0..out.len() { if out[i].login == login { at = i } }
+        if at == out.len() { out.push(BotRule { login }) }
+        if s.name == "pending" { out[at].pending.push(value) } else { out[at].ignore.push(value) }
+    }
+    out
+}

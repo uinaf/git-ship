@@ -14,7 +14,28 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  verify:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: anomalyco/blood/.github/actions/setup-blood@2d107f137191b2c89b36998034017627a48fbf34 # v0.0.19
+      - name: Fetch pinned packages
+        run: blood pkg fetch
+      - name: Check
+        run: blood check && blood lint && blood test
+      - name: Build
+        run: BLOOD_CPU=generic blood build -o dist/git-ship
+      - name: Run against fake clients
+        run: python3 -I tests/lab.py dist/git-ship
+
+  clients:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     env:
@@ -27,14 +48,8 @@ jobs:
       - uses: anomalyco/blood/.github/actions/setup-blood@2d107f137191b2c89b36998034017627a48fbf34 # v0.0.19
       - name: Fetch pinned packages
         run: blood pkg fetch
-      - name: Check
-        run: blood check && blood lint && blood test
       - name: Build
-        run: |
-          clang --version
-          BLOOD_CPU=generic blood build -o dist/git-ship
-      - name: Run against fake clients
-        run: python3 -I tests/lab.py dist/git-ship
+        run: BLOOD_CPU=generic blood build -o dist/git-ship
       - name: Install glab
         run: |
           curl -fsSLo "$RUNNER_TEMP/glab.deb" "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_amd64.deb"
@@ -44,8 +59,38 @@ jobs:
         run: |
           sudo sysctl -qw net.ipv4.ip_unprivileged_port_start=443
           python3 -I tests/lab.py dist/git-ship --clients
+
+  mutants:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: anomalyco/blood/.github/actions/setup-blood@2d107f137191b2c89b36998034017627a48fbf34 # v0.0.19
+      - name: Fetch pinned packages
+        run: blood pkg fetch
       - name: Check that the tests catch known bugs
         run: python3 -I tests/mutants.py
-      - name: Scan
-        if: ${{ !cancelled() }}
-        uses: uinaf/.github/.github/actions/scan@7f3bd5ca33b959afdf6c540971c2346bc29c22d5 # v4.1.1
+
+  scan:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: uinaf/.github/.github/actions/scan@7f3bd5ca33b959afdf6c540971c2346bc29c22d5 # v4.1.1
+
+  verify:
+    if: ${{ always() }}
+    needs: [test, clients, mutants, scan]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 2
+    steps:
+      - name: Require every job
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do [ "$result" = success ]; done

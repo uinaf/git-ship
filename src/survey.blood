@@ -37,21 +37,6 @@ pub fn unclear(c: Checkout, r: Reason) -> Plan {
     Plan { route: .Blocked, head: PlanHead { sha: c.head.clone(), branch: c.branch.clone(), commits: .None }, notes: [r.clone()] }
 }
 
-pub fn kind_of(d: Destination, asked: Option<ForgeKind>, prefs: Prefs, env: Vec<(str, str)>) -> ForgeKind fails { Stopped } {
-    if asked is .Some(kind) { return kind }
-    if prefs.forge is .Some(name) { return parse_kind(name) catch { _ => fail Stopped { why: "git config ship.forge must be github or gitlab" } } }
-    if d.host == "github.com" { return .GitHub }
-    if d.host == "gitlab.com" { return .GitLab }
-    for (key, value) in env {
-        let host = bare_host(value)
-        if key == "GH_HOST" && host == d.host { return .GitHub }
-        if (key == "GITLAB_HOST" || key == "GL_HOST" || key == "GITLAB_URI") && host == d.host { return .GitLab }
-    }
-    if d.host.contains("gitlab") { return .GitLab }
-    if d.host.contains("github") { return .GitHub }
-    fail Stopped { why: "cannot tell which forge ${d.host} runs; add --forge github or --forge gitlab" }
-}
-
 pub fn parse_kind(name: str) -> ForgeKind fails { Usage } {
     match name {
         "github" => .GitHub
@@ -75,7 +60,11 @@ pub fn survey(c: Checkout, d: Destination, kind: ForgeKind, prefs: Prefs, base: 
     let tip = Forge.commit(landing.tip, .Some(landing.branch.clone())) catch { e => fail read_failure(e) }
 
     let notes: Vec<Reason> = []
-    if c.dirty { notes.push(reason("uncommitted_changes", "this plan covers only the commit", .None)) }
+    match c.dirty {
+        .Some(true) => { notes.push(reason("uncommitted_changes", "this plan covers only the commit", .None)) }
+        .Some(false) => {}
+        .None => { notes.push(reason("changes_not_checked", "this checkout sets its own content filters, and looking would run them", .None)) }
+    }
     if evidence is .None { notes.push(reason("not_on_forge", "the forge does not have this revision yet", .None)) }
     if landing.parent is .Some(parent) { notes.push(reason("fork", "${d.project} is a fork of $parent", .None)) }
     if !landing.can_push { notes.push(reason("no_push_access", "push to a fork to open the request", .None)) }
