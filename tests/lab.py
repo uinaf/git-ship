@@ -529,7 +529,13 @@ def custom_command():
         try:
             r.mine("ship.https://git.corp.example.command", "env GH_CONFIG_DIR=/work gh")
             r.plan(ghp(r), known=[]).expect(0, "direct")
-            r.mine("ship.https://git.corp.example.command", "/opt/work-forge")
+            r.mine("ship.https://git.corp.example.command", "env GH_CONFIG_DIR=/me/glab gh")
+            assert all(e["GH_CONFIG_DIR"] == "/me/glab" for e in r.plan(ghp(r), known=[]).expect(0, "direct").r.env)
+            wrapper = r.path + "/.git/gh-work"
+            open(wrapper, "w").write('#!/bin/sh\nexec gh "$@"\n')
+            os.chmod(wrapper, 0o755)
+            r.mine("ship.https://git.corp.example.command", wrapper)
+            r.plan(ghp(r), known=[], env={"GH_HOST": "git.corp.example"}).expect(0, "direct")
             got = r.plan(ghp(r), known=[]).r
             assert got.code == 2 and ".forge to github or gitlab" in got.err, got.err
         finally:

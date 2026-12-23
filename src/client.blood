@@ -98,6 +98,7 @@ pub fn open_client(kind: ForgeKind, host: str, project: str, settings: Vec<Setti
 
 priv fn kind_in(words: Vec<str>) -> Option<ForgeKind> {
     for w in words {
+        if w.contains("=") { continue }
         if w == "gh" || w.ends_with("/gh") { return .Some(.GitHub) }
         if w == "glab" || w.ends_with("/glab") { return .Some(.GitLab) }
     }
@@ -111,12 +112,8 @@ pub fn find_kind(host: str, project: str, settings: Vec<Setting>, vars: Vec<(str
 {
     if host == "github.com" { return .GitHub }
     if host == "gitlab.com" { return .GitLab }
-    if command_for(settings, host, project) is .Some(o) {
-        if o.names_host {
-            let .Some(kind) = kind_in(o.words) else { fail Stopped { why: "cannot tell which forge $host runs; set git config --global ship.https://$host.forge to github or gitlab" } }
-            return kind
-        }
-    }
+    let chosen = command_for(settings, host, project)
+    if chosen is .Some(o) { if o.names_host { if kind_in(o.words) is .Some(kind) { return kind } } }
     for kind in [ForgeKind.GitHub, ForgeKind.GitLab] {
         let result = try knows(caller(kind, host, [], vars, deadline), kind, vars, w)
         match move result {
@@ -125,6 +122,7 @@ pub fn find_kind(host: str, project: str, settings: Vec<Setting>, vars: Vec<(str
             .Err(e) => fail read_failure(classify(e))
         }
     }
+    if chosen.is_some() { fail Stopped { why: "cannot tell which forge $host runs; set git config --global ship.https://$host.forge to github or gitlab" } }
     fail Stopped { why: "neither gh nor glab is set up for $host; sign in with one of them first" }
 }
 
