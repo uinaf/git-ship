@@ -60,7 +60,7 @@ MUTANTS = [
     ("hide that an outsider wrote in a thread", "github.blood", "if !trusted(post) && login(post.author) != viewer { open.trusted = false }", "", "gh_lists_every_open_thread"),
     ("hide blockers behind a failed check", "decide.blood", "if b.code != .RulesUnmet || !explained { failed.push(b.clone()) }", "", "gh_lists_every_open_thread"),
     ("miss a deployment started by a dispatch", "github.blood", ' | "merge_group" | "repository_dispatch" => true', ' | "merge_group" => true', "gh_landed_dispatch_counts"),
-    ("miss comments at the end of a merge request", "gitlab.blood", "    let notes = add_talk(talk, people, mut snap)?\\n    if !(life is .Open) { return snap }", "    if !(life is .Open) { return snap }\\n    let notes = add_talk(talk, people, mut snap)?", "gl_feedback_survives_the_end"),
+    ("miss comments at the end of a merge request", "gitlab.blood", "    let notes = add_talk(talk, people, mut snap)?\n    if !(life is .Open) { return snap }", "    if !(life is .Open) { return snap }\n    let notes = add_talk(talk, people, mut snap)?", "gl_feedback_survives_the_end"),
     ("miss a conflict behind a running pipeline", "gitlab.blood", " || (!computing && (mr.has_conflicts ?? false))", "", "gl_names_the_real_blocker"),
     ("print escapes", "process.blood", "if c >= 32 && ", "if ", "text_output"),
 ]
