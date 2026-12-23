@@ -182,27 +182,21 @@ jobs:
           jq -e .immutable release.json
           diff <(cd dist && ls) <(jq -r '.assets[].name' release.json | sort)
 
-  tap:
+  formula:
     needs: [version, publish]
     runs-on: macos-26
     timeout-minutes: 15
-    environment:
-      name: release
-      deployment: false
     permissions:
       contents: read
+    outputs:
+      latest: ${{ steps.formula.outputs.latest }}
+      text: ${{ steps.formula.outputs.text }}
     env:
       VERSION: ${{ needs.version.outputs.version }}
       HOMEBREW_NO_AUTO_UPDATE: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: uinaf/homebrew-tap
-          ref: main
-          path: homebrew-tap
           persist-credentials: false
       - uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f # 2026.12.21.1
       - name: Write the formula
@@ -215,24 +209,54 @@ jobs:
             echo "::notice::$latest is newer, so the tap stays as it is"
             exit 0
           fi
-          echo "latest=true" >> "$GITHUB_OUTPUT"
           gh release download "v$VERSION" --pattern checksums.txt --dir "$RUNNER_TEMP"
-          packaging/formula.sh "$VERSION" "$RUNNER_TEMP/checksums.txt" > homebrew-tap/Formula/git-ship.rb
-          git -C homebrew-tap add Formula/git-ship.rb
-          git -C homebrew-tap diff --cached --quiet || echo "changed=true" >> "$GITHUB_OUTPUT"
+          packaging/formula.sh "$VERSION" "$RUNNER_TEMP/checksums.txt" > "$RUNNER_TEMP/git-ship.rb"
+          {
+            echo "latest=true"
+            echo "text<<END-OF-FORMULA"
+            cat "$RUNNER_TEMP/git-ship.rb"
+            echo "END-OF-FORMULA"
+          } >> "$GITHUB_OUTPUT"
       - name: Audit the formula
-        if: steps.formula.outputs.changed
+        if: steps.formula.outputs.latest
         env:
           HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
         run: |
           brew tap uinaf/tap
-          cp homebrew-tap/Formula/git-ship.rb "$(brew --repository uinaf/tap)/Formula/"
+          cp "$RUNNER_TEMP/git-ship.rb" "$(brew --repository uinaf/tap)/Formula/"
           brew trust --formula uinaf/tap/git-ship
           brew style uinaf/tap/git-ship
           brew audit --strict --online --formula uinaf/tap/git-ship
-          brew untap uinaf/tap
+
+  # SAFETY: this job holds the key to the tap, so it must not run code from this repository.
+  tap:
+    needs: [version, formula]
+    if: needs.formula.outputs.latest
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    environment:
+      name: release
+      deployment: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: uinaf/homebrew-tap
+          ref: main
+          path: homebrew-tap
+          persist-credentials: false
+      - name: Stage the formula
+        id: stage
+        working-directory: homebrew-tap
+        env:
+          FORMULA: ${{ needs.formula.outputs.text }}
+        run: |
+          printf '%s\n' "$FORMULA" > Formula/git-ship.rb
+          git add Formula/git-ship.rb
+          git diff --cached --quiet || echo "changed=true" >> "$GITHUB_OUTPUT"
       - name: Push the formula
-        if: steps.formula.outputs.changed
+        if: steps.stage.outputs.changed
         uses: pgaskin/push-signed-commits@312f771c6b38ac85bb73e8e68ed947fd6e84cba8 # v1.3.0
         with:
           path: homebrew-tap
@@ -241,8 +265,18 @@ jobs:
           commit-message: "chore(git-ship): update to v${{ needs.version.outputs.version }}"
           app-id: ${{ vars.UINAF_CI_APP_CLIENT_ID }}
           app-key: ${{ secrets.UINAF_CI_APP_PRIVATE_KEY }}
+
+  installed:
+    needs: [version, tap]
+    runs-on: macos-26
+    timeout-minutes: 15
+    permissions: {}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f # 2026.12.21.1
       - name: Install from the tap
-        if: steps.formula.outputs.latest
         run: |
           brew tap uinaf/tap
           brew trust --formula uinaf/tap/git-ship

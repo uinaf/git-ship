@@ -1,6 +1,6 @@
 Package {
     name: "gitship"
-    version: "0.1.0"
+    version: "0.1.1"
     src: "src"
     entry: "gitship.main"
     test_deps: [Dep { name: "verify", source: .Blood }]
