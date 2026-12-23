@@ -118,6 +118,10 @@ struct GhReaction { user: Option<GhPerson>, created_at: str }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
+struct GhNamed { name_with_owner: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 struct GhPull {
     url: str
     state: str
@@ -128,6 +132,7 @@ struct GhPull {
     base_ref_name: str
     head_ref_name: Option<str>
     head_ref: Option<GhRef>
+    head_repository: Option<GhNamed>
     is_in_merge_queue: Option<bool>
     auto_merge_request: Option<GhAutoMerge>
     merge_commit: Option<GhOid>
@@ -351,12 +356,9 @@ priv fn graphql(t: Target, query: str, vars: Vec<str>) -> GhData needs { Client 
     let slash = t.project.find("/") ?? 0
     let owner: str = t.project[0..slash].clone()
     let repo: str = t.project[slash + 1..t.project.len()].clone()
-    let args: Vec<str> = ["graphql", "-f", "query=$query", "-f", "owner=$owner", "-f", "repo=$repo"]
-    for v in vars {
-        args.push(if v.starts_with("number=") { "-F" } else { "-f" })
-        args.push(v.clone())
-    }
-    let response = decode<GhResponse>(Client.api(args)?)?
+    let all: Vec<str> = ["owner=$owner", "repo=$repo"]
+    for v in vars { all.push(v.clone()) }
+    let response = decode<GhResponse>(Client.query(query, all)?)?
     response.data
 }
 
@@ -420,7 +422,7 @@ priv fn unapproved(t: Target, head: str) -> Vec<Reason> needs { Client } fails {
 
 pub fn github_pull(t: Target, number: u64, rules: Vec<BotRule>) -> Snapshot needs { Client } fails { ReadError } {
     let query = """
-query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:String){viewer{__typename login} repository(owner:$$owner,name:$$repo){pullRequest(number:$$number){url state isDraft mergeStateStatus reviewDecision headRefOid baseRefName headRefName headRef{target{oid}} isInMergeQueue autoMergeRequest{enabledAt} mergeCommit{oid} potentialMergeCommit{oid parents(first:2){nodes{oid}} statusCheckRollup{contexts(first:100){@CONTEXTS}}} commits(last:1){nodes{commit{oid committedDate statusCheckRollup{contexts(first:100,after:$$checks){@CONTEXTS}}}}} reviewRequests(first:100){nodes{requestedReviewer{__typename ...on User{login} ...on Bot{login} ...on Team{slug} ...on Mannequin{login}}}} reviews(last:100){nodes{@AUTHORED state submittedAt url@BODY}} latestOpinionatedReviews(first:100){nodes{@AUTHORED state url commit{oid}}} comments(last:100){nodes{@AUTHORED publishedAt url@BODY}} reviewThreads(first:100,after:$$threads){pageInfo{hasNextPage endCursor} nodes{isResolved comments(last:50){nodes{@AUTHORED publishedAt url}}}}}}}
+query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:String){viewer{__typename login} repository(owner:$$owner,name:$$repo){pullRequest(number:$$number){url state isDraft mergeStateStatus reviewDecision headRefOid baseRefName headRefName headRef{target{oid}} headRepository{nameWithOwner} isInMergeQueue autoMergeRequest{enabledAt} mergeCommit{oid} potentialMergeCommit{oid parents(first:2){nodes{oid}} statusCheckRollup{contexts(first:100){@CONTEXTS}}} commits(last:1){nodes{commit{oid committedDate statusCheckRollup{contexts(first:100,after:$$checks){@CONTEXTS}}}}} reviewRequests(first:100){nodes{requestedReviewer{__typename ...on User{login} ...on Bot{login} ...on Team{slug} ...on Mannequin{login}}}} reviews(last:100){nodes{@AUTHORED state submittedAt url@BODY}} latestOpinionatedReviews(first:100){nodes{@AUTHORED state url commit{oid}}} comments(last:100){nodes{@AUTHORED publishedAt url@BODY}} reviewThreads(first:100,after:$$threads){pageInfo{hasNextPage endCursor} nodes{isResolved comments(last:50){nodes{@AUTHORED publishedAt url}}}}}}}
 """
     query = query.replace("@CONTEXTS", CONTEXTS).replace("@AUTHORED", AUTHORED).replace("@BODY", if rules.is_empty() { "" } else { " body" }).trim()
     let checks: Vec<Latest> = []
@@ -484,11 +486,12 @@ query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:Str
         if more || p.review_threads.page_info.has_next_page { continue }
 
         let life: Life = match p.state { "OPEN" => .Open, "MERGED" => .Merged, _ => .Closed }
-        let landed: Option<str> = if p.merge_commit is .Some(m) { .Some(m.oid.clone()) } else { .None }
+        let landed: Option<str> = if p.merge_commit is .Some(m) { .Some(known_sha(m.oid)?) } else { .None }
         let snap = Snapshot { viewer: login(.Some(data.viewer.clone())), url: p.url.clone(), life, head: head.clone(), base: p.base_ref_name.clone(), landed, activity }
         for found in checks { snap.checks.push(found.check.clone()) }
         if p.head_ref_name is .Some(name) {
-            let kept = if p.head_ref is .Some(r) { if r.target is .Some(o) { o.oid == head } else { false } } else { false }
+            let ours = if p.head_repository is .Some(r) { r.name_with_owner.ascii_lower_str() == t.project.ascii_lower_str() } else { false }
+            let kept = if p.head_ref is .Some(r) { if r.target is .Some(o) { ours && o.oid == head } else { false } } else { false }
             snap.source = .Some(Source { name: name.clone(), kept })
         }
         if !(life is .Open) { return snap }

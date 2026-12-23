@@ -23,7 +23,7 @@ pub fn git_env(entries: Vec<(str, str)>) -> Vec<str> {
     out
 }
 
-priv fn broken(e: CallError) -> Stopped {
+pub fn broken(e: CallError) -> Stopped {
     match e {
         .Start(_) => Stopped { why: "cannot run git; install it" }
         .Cancelled => Stopped { why: "interrupted", code: 130 }
@@ -52,7 +52,8 @@ pub struct Checkout {
     pub head: str
     pub tree: str
     pub branch: Option<str>
-    pub dirty: bool
+    /// Nothing when looking would run a command that this checkout chose.
+    pub dirty: Option<bool>
     pub remotes: Vec<Remote>
     pub configured: Option<str>
 }
@@ -69,6 +70,15 @@ priv fn push_remote(branch: Option<str>) -> Option<str> needs { Git } fails { St
     .None
 }
 
+/// `git status` runs the content filters in git config. Those from the checkout itself are not trusted.
+priv fn is_dirty() -> Option<bool> needs { Git } fails { Stopped } {
+    let filters = git_maybe(["config", "--show-scope", "--name-only", "--includes", "--get-regexp", "^filter[.]"])? ?? ""
+    for line in filters.lines() {
+        if !is_own(line.split("\t")[0]) { return .None }
+    }
+    .Some(!git(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"])?.is_empty())
+}
+
 pub fn read_checkout() -> Checkout needs { Git } fails { Stopped } {
     if git_maybe(["rev-parse", "--git-dir"])? is .None { fail Stopped { why: "this is not a Git checkout" } }
     let .Some(head) = git_maybe(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])? else { fail Stopped { why: "this branch has no commit yet" } }
@@ -81,7 +91,7 @@ pub fn read_checkout() -> Checkout needs { Git } fails { Stopped } {
     Checkout {
         head
         tree: git(["rev-parse", "HEAD^{tree}"])?
-        dirty: !git(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"])?.is_empty()
+        dirty: is_dirty()?
         remotes
         configured: push_remote(branch)?
         branch
@@ -110,7 +120,9 @@ pub fn parse_remote(url: str) -> Option<RemotePlace> {
     let host: str = rest[0..end].clone()
     let path: str = rest[end + 1..rest.len()].clone()
     if host.contains("/") { return .None }
+    for bad in ["?", "#", "\\", " "] { if host.contains(bad) { return .None } }
     let login = host.split("@")
+    if login.len() > 2 { return .None }
     host = login[login.len() - 1].ascii_lower_str()
     if index(host, ":") is .Some(at) {
         if web { return .None }
@@ -198,36 +210,6 @@ pub fn same_files_before(c: Checkout, remote: str) -> Option<str> needs { Git } 
     let .Some(sha) = git_maybe(["rev-parse", "--verify", "--quiet", "refs/remotes/$remote/$branch^{commit}"])? else { return .None }
     if sha == c.head || git(["rev-parse", "$sha^{tree}"])? != c.tree { return .None }
     .Some(sha)
-}
-
-pub struct Prefs {
-    pub request_only: bool = false
-    pub keep: Vec<str> = []
-    pub forge: Option<str> = .None
-}
-
-/// Optional preferences from git config, such as `git config --global ship.https://github.com/acme.route request`.
-pub fn read_prefs(host: str, project: str) -> Prefs needs { Git } fails { Stopped } {
-    let out = Prefs {}
-    let text = git_maybe(["config", "--get-urlmatch", "ship", "https://$host/$project"])? ?? ""
-    for line in text.lines() {
-        let at = line.find(" ") ?? line.len()
-        let value: str = if at < line.len() { line[at + 1..line.len()].trim().clone() } else { "" }
-        match line[0..at] {
-            "ship.route" => {
-                if value != "request" && value != "auto" { fail Stopped { why: "git config ship.route must be auto or request" } }
-                out.request_only = value == "request"
-            }
-            "ship.keep" => { out.keep = [k.trim().clone() for k in value.split(",") if !k.trim().is_empty()] }
-            "ship.forge" => { out.forge = .Some(value) }
-            _ => {}
-        }
-    }
-    out
-}
-
-pub fn read_bot_rules() -> Vec<BotRule> needs { Git } {
-    parse_bot_rules(Git.ask(["config", "--get-regexp", "^ship[.]bot[.]"]) ?? "")
 }
 
 /// What a merged change left behind here and on the forge. Nothing is deleted.

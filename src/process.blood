@@ -65,13 +65,19 @@ priv fn collect(mut child: std.sys.IoChild, deadline: u64, w: std.sys.SignalWatc
     }
 }
 
+/// Characters that reorder, hide or break text without being seen.
+priv fn is_invisible(c: u32) -> bool {
+    c == 0xad || c == 0x61c || c == 0x180e || c == 0xfeff
+        || (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f)
+        || (c >= 0xfff9 && c <= 0xfffb) || (c >= 0xe0000 && c <= 0xe0fff)
+}
+
+/// Forge text without control or invisible characters, cut to `limit` bytes.
 pub fn plain(text: str, limit: u64) -> str {
     let out = ""
     for c in text.chars() {
         if out.len() >= limit { break }
-        if c >= 32 && !(c >= 127 && c < 160) && !(c >= 0x202a && c <= 0x202e) && !(c >= 0x2066 && c <= 0x2069) {
-            std.text.push_scalar(mut out, c)
-        }
+        if c >= 32 && !(c >= 127 && c < 160) && !is_invisible(c) { std.text.push_scalar(mut out, c) }
     }
     out
 }
@@ -104,34 +110,22 @@ pub fn call(program: str, args: Vec<str>, env: Vec<str>, deadline: u64, w: std.s
     }
 }
 
-priv fn drops(key: str, value: str, host: str, owner: Option<str>) -> bool {
-    match key {
-        "GH_DEBUG" | "DEBUG" | "GH_REPO" | "GH_FORCE_TTY" | "CLICOLOR_FORCE" | "GLAB_DEBUG_HTTP" => true
-        "GITLAB_API_HOST" => value != host
-        "GH_ENTERPRISE_TOKEN" | "GITHUB_ENTERPRISE_TOKEN" | "GITLAB_TOKEN" | "GITLAB_ACCESS_TOKEN" | "OAUTH_TOKEN" => {
-            match owner { .Some(name) => name != host, .None => host != "gitlab.com" }
-        }
-        _ => false
+const CHILD_ENV: [str; 7] = ["GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GLAB_CHECK_UPDATE=false", "GLAB_NO_PROMPT=true", "GH_TELEMETRY=false", "GLAB_SEND_TELEMETRY=false", "NO_COLOR=1"]
+
+/// gh and glab keep their own accounts and settings. Only output that git-ship can't read is switched off.
+pub fn child_env(entries: Vec<(str, str)>) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in CHILD_ENV { out.push(e.clone()) }
+    for (key, value) in entries {
+        let noisy = key == "GH_DEBUG" || key == "DEBUG" || key == "GH_REPO" || key == "GH_FORCE_TTY" || key == "CLICOLOR_FORCE" || key == "GLAB_DEBUG_HTTP"
+        let fixed = false
+        for e in CHILD_ENV { if e.starts_with("$key=") { fixed = true } }
+        if !fixed && !noisy { out.push("$key=$value") }
     }
+    out
 }
 
 pub fn bare_host(value: str) -> str {
     let bare = value.replace("https://", "").replace("http://", "").ascii_lower_str()
     if bare.ends_with("/") { bare[0..bare.len() - 1].clone() } else { bare }
-}
-
-pub fn child_env(entries: Vec<(str, str)>, t: Target) -> Vec<str> {
-    let owner: Option<str> = .None
-    for (key, value) in entries {
-        let names = if t.forge is .GitHub { key == "GH_HOST" } else { key == "GITLAB_HOST" || key == "GL_HOST" || key == "GITLAB_URI" }
-        if names && !value.is_empty() {
-            owner = .Some(bare_host(value))
-        }
-    }
-    let out: Vec<str> = ["GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GLAB_CHECK_UPDATE=false", "GLAB_NO_PROMPT=true", "GH_TELEMETRY=false", "GLAB_SEND_TELEMETRY=false", "NO_COLOR=1"]
-    for (key, value) in entries {
-        let fixed = key == "GH_PROMPT_DISABLED" || key == "GH_NO_UPDATE_NOTIFIER" || key == "GLAB_CHECK_UPDATE" || key == "GLAB_NO_PROMPT" || key == "GH_TELEMETRY" || key == "GLAB_SEND_TELEMETRY" || key == "NO_COLOR"
-        if !fixed && !drops(key, value, t.host, owner) { out.push("$key=$value") }
-    }
-    out
 }

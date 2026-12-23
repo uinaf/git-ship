@@ -11,22 +11,119 @@ pub enum ReadError {
 
 /// Read-only access to one forge through its signed-in command line client.
 pub service Client {
-    fn api(args: Vec<str>) -> std.bytes.Bytes fails { ReadError }
+    fn get(path: str) -> std.bytes.Bytes fails { ReadError }
+    /// `text` must be a query. Variables look like `name=value`.
+    fn query(text: str, vars: Vec<str>) -> std.bytes.Bytes fails { ReadError }
 }
 
 pub struct Caller {
-    pub program: str
+    /// The program and its first arguments, such as `["gh"]`.
+    pub command: Vec<str>
     pub host: str
     pub env: Vec<str>
     pub deadline: u64
 }
 
 pub layer Client.Cli(c: view Caller, w: view std.sys.SignalWatcher): Client needs { std.sys.Process, std.sys.Clock, std.sys.Signals } {
-    fn api(args: Vec<str>) -> std.bytes.Bytes fails { ReadError } {
-        let all: Vec<str> = ["api", "--hostname", c.host.clone()]
-        for a in args { all.push(a.clone()) }
-        call(c.program, all, c.env, c.deadline, w) catch { e => fail classify(e) }
+    fn get(path: str) -> std.bytes.Bytes fails { ReadError } {
+        if !is_plain_path(path) { fail .Fatal("refused to read an unusual path") }
+        call_client(c, ["api", "--hostname", c.host.clone(), path.clone()], w) catch { e => fail classify(e) }
     }
+    fn query(text: str, vars: Vec<str>) -> std.bytes.Bytes fails { ReadError } {
+        if !text.starts_with("query(") { fail .Fatal("refused to send anything but a query") }
+        let all: Vec<str> = ["api", "--hostname", c.host.clone(), "graphql", "-f", "query=$text"]
+        for v in vars {
+            all.push(if v.starts_with("number=") { "-F" } else { "-f" })
+            all.push(v.clone())
+        }
+        call_client(c, all, w) catch { e => fail classify(e) }
+    }
+}
+
+priv fn call_client(c: Caller, args: Vec<str>, w: std.sys.SignalWatcher) -> std.bytes.Bytes needs { std.sys.Process, std.sys.Clock, std.sys.Signals } fails { CallError } {
+    let all = [a.clone() for a in c.command[1..c.command.len()]]
+    for a in args { all.push(a.clone()) }
+    call(c.command[0], all, c.env, c.deadline, w)?
+}
+
+/// gh and glab replace `{owner}` and `:branch` in a path with facts about the current checkout.
+pub fn is_plain_path(path: str) -> bool {
+    if path.is_empty() || path.byte(0) == '-' { return false }
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if c <= 32 || c >= 127 || c == ':' || c == '{' || c == '}' || c == '#' || c == '\\' { return false }
+    }
+    true
+}
+
+/// Whether the client is set up for this host. A URL alone must never make it talk to a new one.
+priv fn knows(c: Caller, kind: ForgeKind, vars: Vec<(str, str)>, w: std.sys.SignalWatcher) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Signals } fails { CallError } {
+    if c.host == (if kind is .GitHub { "github.com" } else { "gitlab.com" }) { return true }
+    for (key, value) in vars {
+        let names = if kind is .GitHub { key == "GH_HOST" } else { key == "GITLAB_HOST" || key == "GL_HOST" || key == "GITLAB_URI" }
+        if names && bare_host(value) == c.host { return true }
+    }
+    let asks: Vec<Vec<str>> = match kind {
+        .GitHub => [["config", "get", "user", "-h", c.host.clone()]]
+        .GitLab => [["config", "get", "user", "--global", "--host", c.host.clone()], ["config", "get", "api_host", "--global", "--host", c.host.clone()]]
+    }
+    for ask in asks {
+        let result = try call_client(c, ask, w)
+        match move result {
+            .Ok(out) => { if !std.text.from_utf8_lossy(out.view_of()).trim().is_empty() { return true } }
+            .Err(.Exit { .. }) => {}
+            .Err(e) => fail e
+        }
+    }
+    false
+}
+
+priv fn caller(kind: ForgeKind, host: str, command: Vec<str>, vars: Vec<(str, str)>, deadline: u64) -> Caller {
+    Caller { command: if command.is_empty() { [kind.program()] } else { command.clone() }, host: host.clone(), env: child_env(vars), deadline }
+}
+
+/// The client for one project, as its user set it up.
+pub fn open_client(kind: ForgeKind, host: str, project: str, settings: Vec<Setting>, vars: Vec<(str, str)>, deadline: u64, w: std.sys.SignalWatcher) -> Caller
+    needs { std.sys.Process, std.sys.Clock, std.sys.Signals }
+    fails { Stopped }
+{
+    let chosen = command_for(settings, host, project)
+    let words: Vec<str> = if chosen is .Some(o) { o.words.clone() } else { [] }
+    let c = caller(kind, host, words, vars, deadline)
+    if chosen is .Some(o) { if o.names_host { return c } }
+    let known = knows(c, kind, vars, w) catch { e => fail read_failure(classify(e)) }
+    if !known { fail Stopped { why: "${kind.program()} is not set up for $host; if you trust it, run ${kind.program()} auth login --hostname $host" } }
+    c
+}
+
+priv fn kind_in(words: Vec<str>) -> Option<ForgeKind> {
+    for w in words {
+        if w.contains("=") { continue }
+        if w == "gh" || w.ends_with("/gh") { return .Some(.GitHub) }
+        if w == "glab" || w.ends_with("/glab") { return .Some(.GitLab) }
+    }
+    .None
+}
+
+/// Which forge a host runs, judged by the client that is set up for it.
+pub fn find_kind(host: str, project: str, settings: Vec<Setting>, vars: Vec<(str, str)>, deadline: u64, w: std.sys.SignalWatcher) -> ForgeKind
+    needs { std.sys.Process, std.sys.Clock, std.sys.Signals }
+    fails { Stopped }
+{
+    if host == "github.com" { return .GitHub }
+    if host == "gitlab.com" { return .GitLab }
+    let chosen = command_for(settings, host, project)
+    if chosen is .Some(o) { if o.names_host { if kind_in(o.words) is .Some(kind) { return kind } } }
+    for kind in [ForgeKind.GitHub, ForgeKind.GitLab] {
+        let result = try knows(caller(kind, host, [], vars, deadline), kind, vars, w)
+        match move result {
+            .Ok(known) => { if known { return kind } }
+            .Err(.Start(_)) => {}
+            .Err(e) => fail read_failure(classify(e))
+        }
+    }
+    if chosen.is_some() { fail Stopped { why: "cannot tell which forge $host runs; set git config --global ship.https://$host.forge to github or gitlab" } }
+    fail Stopped { why: "neither gh nor glab is set up for $host; sign in with one of them first" }
 }
 
 pub fn classify(e: CallError) -> ReadError {
@@ -55,7 +152,7 @@ pub fn decode<T: std.Json>(bytes: std.bytes.Bytes) -> T fails { ReadError } {
 }
 
 pub fn client_get<T: std.Json>(path: str) -> T needs { Client } fails { ReadError } {
-    let bytes = Client.api([path.clone()])?
+    let bytes = Client.get(path)?
     decode<T>(bytes)?
 }
 

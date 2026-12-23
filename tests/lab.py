@@ -1,15 +1,17 @@
-"""Drive an installed git-ship: tests/lab.py <binary> [--clients] [case...]
+"""Drive an installed git-ship: tests/lab.py <binary> [--clients] [--slow] [case...]
 
 By default gh and glab are fakes that accept only the exact reads in each case.
 With --clients the real gh and glab talk to a TLS server on loopback port 443 instead.
 This needs Linux and permission to bind that port.
+Use --slow on a machine that takes long to start a process.
 """
 import base64, http.server, json, os, re, shutil, signal, ssl, subprocess, sys, tempfile, threading, time, urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.abspath(sys.argv[1])
 CLIENTS = "--clients" in sys.argv
-PICKED = [a for a in sys.argv[2:] if a != "--clients"]
+SLOW = CLIENTS or "--slow" in sys.argv
+PICKED = [a for a in sys.argv[2:] if not a.startswith("--")]
 A, B, C, M = "a1" * 20, "b2" * 20, "c3" * 20, "d4" * 20
 T0 = "2026-01-02T03:04:05Z"
 FAST = ["--interval", "30ms", "--settle", "90ms", "--appear", "150ms", "--bot-wait", "250ms", "--timeout", "8s"]
@@ -104,11 +106,12 @@ class Lab:
     def __init__(self, tool, host, url, ticks):
         self.tool, self.host, self.url, self.ticks = tool, host, url, ticks
 
-    def run(self, steps, *args, cmd="watch", env=None, sig=None, url=None, js=True, fast=True, path=True, repo=None, at=None):
+    def run(self, steps, *args, cmd="watch", env=None, sig=None, url=None, js=True, fast=True, path=True, repo=None, at=None, known=None):
+        if SLOW:
+            args = tuple(f"{int(a[:-2]) * 8}ms" if b == "--timeout" and a.endswith("ms") else a for b, a in zip(("",) + args, args))
         if CLIENTS:
             host = {"GH_HOST": HOST, "GH_ENTERPRISE_TOKEN": "s3cret", "GITLAB_HOST": HOST, "GITLAB_TOKEN": "s3cret", "SSL_CERT_FILE": CERT}
             env, path = {**host, **(env or {})}, False
-            args = [f"{int(a[:-2]) * 8}ms" if b == "--timeout" and a.endswith("ms") else a for b, a in zip(("",) + args, args)]
             url = (url or self.url).replace(self.host, HOST)
             Forge.lab = {"steps": steps, "ticks": self.ticks, "state": {"n": 0}, "calls": [], "refused": []}
         d = tempfile.mkdtemp(prefix="git-ship-lab-")
@@ -116,7 +119,7 @@ class Lab:
             os.mkdir(d + "/bin")
             if path:
                 os.symlink(ROOT + "/tests/forge", f"{d}/bin/{self.tool}")
-            json.dump({"host": self.host, "ticks": self.ticks, "steps": steps}, open(d + "/lab.json", "w"))
+            json.dump({"known": [self.host] if known is None else known, "host": self.host, "ticks": self.ticks, "steps": steps}, open(d + "/lab.json", "w"))
             argv = [BIN, cmd, url or self.url, *(FAST if fast else []), *(["--json"] if js else []), *args]
             if repo:
                 argv = [BIN, "plan", *(["--json"] if js else []), *args]
@@ -124,6 +127,8 @@ class Lab:
             if at:
                 os.symlink(ROOT + "/tests/git", f"{d}/bin/git")
                 before = at.state()
+                for key, value in at.own:
+                    subprocess.run(["git", "config", "-f", d + "/.gitconfig", "--add", key, value], check=True)
             full = {"PATH": f"{d}/bin:" + (os.environ["PATH"] if path or CLIENTS else ""), "HOME": d, "LAB_DIR": d, "GIT_CONFIG_NOSYSTEM": "1", **(env or {})}
             t = time.monotonic()
             p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=full, start_new_session=True, cwd=at.path if at else d)
@@ -470,7 +475,7 @@ def gh_interrupt_keeps_cursor():
         assert r.ms < 1500
         GH.run([gh(pull(B, [run()]))], "--since", r.cursor).expect(1, "head_changed", previous=A, head=B)
     r = GH.run([{"graphql:pull:acme/tool:7": hang}], "--timeout", "500ms").expect(3, "timeout")
-    assert r.ms < 2000
+    assert r.ms < (6000 if SLOW else 2000)
 
 
 @case
@@ -481,7 +486,7 @@ def cursors_are_scoped():
     for bad in ("", "v1.", "v2." + r.cursor[3:], r.cursor[:-4], "junk", "v1." + "A" * 50000):
         assert not GH.run([{}], "--since", bad).expect(2).calls
     wire = json.loads(base64.urlsafe_b64decode(r.cursor[3:] + "=="))
-    for mark in (-1, 2**63 - 1, 2**63):
+    for mark in (-1, (int(time.time()) + 200000) * 10**9, 2**63 - 1, 2**63):
         forged = base64.urlsafe_b64encode(json.dumps(merge(wire, {"mark": mark})).encode()).decode().rstrip("=")
         GH.run([gh(pull(A, [run()]))], "--since", "v1." + forged).expect(2)
     other = gh(pull(A, [run()]))
@@ -492,11 +497,52 @@ def cursors_are_scoped():
 @case
 def enterprise_host_and_tokens():
     lab = Lab("gh", "git.corp.example", "https://git.corp.example/acme/tool/pull/7", GH.ticks)
-    secret = {"GH_ENTERPRISE_TOKEN": "s", "GITHUB_ENTERPRISE_TOKEN": "s", "GITLAB_TOKEN": "s", "OAUTH_TOKEN": "s", "GH_DEBUG": "api", "GH_REPO": "x/y"}
-    r = lab.run([gh(pull(A, [run()]))], env=secret).expect(0, "ready")
-    assert all(e == {"GH_PROMPT_DISABLED": "1"} for e in r.env), r.env[0]
-    r = lab.run([gh(pull(A, [run()]))], env=merge(secret, {"GH_HOST": "git.corp.example"})).expect(0, "ready")
-    assert all(e.get("GH_ENTERPRISE_TOKEN") == "s" for e in r.env)
+    secret, good = {"GH_ENTERPRISE_TOKEN": "s"}, [gh(pull(A, [run()]))]
+    r = lab.run(good, env=merge(secret, {"GH_DEBUG": "api", "GH_REPO": "x/y"})).expect(0, "ready")
+    assert all(e == {"GH_PROMPT_DISABLED": "1", **secret} for e in r.env), r.env[0]
+    lab.run(good, env={"GH_HOST": "git.corp.example"}, known=[]).expect(0, "ready")
+    for env in ({}, secret, {"GH_HOST": "other.example"}):
+        r = lab.run(good, env=env, known=["other.example"]).expect(2)
+        assert not r.calls and "gh auth login --hostname git.corp.example" in r.err, r.err
+
+
+@case
+def a_link_never_reaches_a_new_host():
+    for lab, url in ((GH, "https://gitlab.com/acme/tool/pull/7"), (GL, "https://github.com/a/b/-/merge_requests/1"), (GH, "http://github.localhost/acme/tool/pull/7"), (GL, "https://evil.example/a/b/-/merge_requests/1")):
+        r = lab.run([{}], url=url, known=[]).expect(2)
+        assert not r.calls and "is not set up for" in r.err, r.err
+
+
+@case
+def custom_command():
+    with Repo() as r:
+        good = [gh(pull(A, [run()]))]
+        r.mine("ship.https://github.com/Acme.command", "env  GH_CONFIG_DIR=/work gh")
+        assert all(e["GH_CONFIG_DIR"] == "/work" for e in GH.run(good, at=r).expect(0, "ready").env)
+        assert all(e["GH_CONFIG_DIR"] == "/work" for e in r.plan(ghp(r)).expect(0, "direct").r.env)
+        lab = Lab("gh", "git.corp.example", "https://git.corp.example/acme/tool/pull/7", GH.ticks)
+        lab.run(good, at=r, known=[]).expect(2)
+        r.mine("ship.https://git.corp.example.command", "gh")
+        lab.run(good, at=r, known=[]).expect(0, "ready")
+    with Repo("https://git.corp.example/acme/tool.git") as r:
+        GHP.host = "git.corp.example"
+        try:
+            r.mine("ship.https://git.corp.example.command", "env GH_CONFIG_DIR=/work gh")
+            r.plan(ghp(r), known=[]).expect(0, "direct")
+            r.mine("ship.https://git.corp.example.command", "env GH_CONFIG_DIR=/me/glab gh")
+            assert all(e["GH_CONFIG_DIR"] == "/me/glab" for e in r.plan(ghp(r), known=[]).expect(0, "direct").r.env)
+            wrapper = r.path + "/.git/gh-work"
+            open(wrapper, "w").write('#!/bin/sh\nexec gh "$@"\n')
+            os.chmod(wrapper, 0o755)
+            r.mine("ship.https://git.corp.example.command", wrapper)
+            r.plan(ghp(r), known=[], env={"GH_HOST": "git.corp.example"}).expect(0, "direct")
+            got = r.plan(ghp(r), known=[]).r
+            assert got.code == 2 and ".forge to github or gitlab" in got.err, got.err
+        finally:
+            GHP.host = "github.com"
+    with Repo() as r:
+        r.git("config", "ship.https://github.com/acme.command", f"touch {r.path}/ran")
+        assert all("GH_CONFIG_DIR" not in e for e in r.plan(ghp(r)).expect(0, "direct").r.env)
 
 
 # GitLab
@@ -576,7 +622,7 @@ def gl_merge_status():
 def gl_reviews_and_feedback():
     GL.run([gl(reviewers=[{"user": {"username": "dev"}, "state": "requested_changes"}])]).expect(1, "attention", ["changes_requested"])
     GL.run([gl(reviewers=[{"user": {"username": "dev"}, "state": "unreviewed"}])]).expect(1, "attention", ["review_requested"])
-    GL.run([gl(reviewers=[{"user": {"username": "review-bot"}, "state": "unreviewed"}])]).expect(0, "ready", ["bot_reviewing"])
+    GL.run([gl(reviewers=[{"user": {"id": 3, "username": "project_9_bot_ab12"}, "state": "unreviewed"}])]).expect(0, "ready", ["bot_reviewing"])
     GL.run([gl(discussions=[talk(1, resolvable=True, resolved=False)])]).expect(1, "attention", ["unresolved_threads"])
     busy = lambda *d: gl(pipe("running"), [job(status="running")], "ci_still_running", discussions=d)
     r = GL.run([busy(), busy(talk(1))]).expect(1, "attention", ["feedback"])
@@ -614,10 +660,28 @@ def gl_merge_follows_target_branch():
 @case
 def gl_self_hosted_tokens():
     lab = Lab("glab", "gitlab.corp.example", "https://gitlab.corp.example/group/sub/tool/-/merge_requests/5/diffs?x=1#note", [MR])
-    secret = {"GITLAB_TOKEN": "s", "GITLAB_ACCESS_TOKEN": "s", "OAUTH_TOKEN": "s", "GITLAB_API_HOST": "elsewhere"}
-    assert all(e == {"GH_PROMPT_DISABLED": "1"} for e in lab.run([gl()], env=secret).expect(0, "ready").env)
-    assert all(e["GITLAB_TOKEN"] == "s" for e in lab.run([gl()], env=merge(secret, {"GITLAB_HOST": "https://gitlab.corp.example/"})).expect(0, "ready").env)
-    assert all(e["GITLAB_TOKEN"] == "s" for e in GL.run([gl()], env=secret).expect(0, "ready").env)
+    secret = {"GITLAB_TOKEN": "s"}
+    assert all(e == {"GH_PROMPT_DISABLED": "1", **secret} for e in lab.run([gl()], env=secret).expect(0, "ready").env)
+    lab.run([gl()], env={"GITLAB_HOST": "https://gitlab.corp.example/"}, known=[]).expect(0, "ready")
+    assert not lab.run([gl()], env=secret, known=[]).expect(2).calls
+
+
+@case
+def gl_hostile_shas():
+    for bad in ("aaaa\n  - fake\x1b[31m", ":fullpath", A[:39]):
+        for step in (gl(state="merged", merge_commit_sha=bad), gl(pipe(sha=bad))):
+            r = GL.run([step], js=False)
+            assert r.code == 2 and not r.refused and "\x1b" not in r.out + r.err and "fake" not in r.out, (r.out, r.err)
+    r = GH.run([gh(pull(A, state="MERGED", mergeCommit={"oid": "{owner}"}))]).expect(2)
+
+
+@case
+def gl_a_name_does_not_make_a_bot():
+    person = {"user": {"id": 4, "username": "human-bot"}, "state": "unreviewed"}
+    GL.run([gl(reviewers=[person])]).expect(1, "attention", ["review_requested"])
+    GL.run([gl(reviewers=[{**person, "user": {"username": "review-bot", "bot": False}}])]).expect(1, "attention", ["review_requested"])
+    eyes = [{"name": "eyes", "user": person["user"], "created_at": T0}]
+    GL.run([gl(**{MR + "/award_emoji": eyes})]).expect(0, "ready", [])
 
 
 @case
@@ -727,11 +791,12 @@ def gh_queue_and_auto_merge():
 @case
 def gh_bot_rules():
     with Repo() as r:
-        r.git("config", "--add", "ship.bot.Review-Bot.pending", "Review in progress")
-        r.git("config", "--add", "ship.bot.Review-Bot.ignore", "no issues found")
-        r.git("config", "--add", "ship.bot.Review-Bot.ignore", "Usage limit")
+        r.mine("ship.bot.Review-Bot.pending", "Review in progress")
+        r.mine("ship.bot.Review-Bot.ignore", "no issues found")
+        r.mine("ship.bot.Review-Bot.ignore", "Usage limit")
         def note(id, body, at=T0, login="review-bot", kind="Bot", **kw):
             return post(id, login, "NONE", at=at, kind=kind, body=body, **kw)
+        r.git("config", "ship.bot.Review-Bot.ignore", "found a bug")
         def go(*notes, reviews=(), args=()):
             p = pull(A, [run()], comments={"nodes": list(notes)}, reviews={"nodes": list(reviews)})
             return GH.run([gh(pull(A, [run(conclusion=None)])), gh(p)], *args, at=r)
@@ -756,13 +821,13 @@ def gh_bot_rules():
 @case
 def gl_bots_and_auto_merge():
     commit = {f"{P}/repository/commits/{A}": {"id": A, "committed_date": T0}}
-    eyes = lambda login, at=T0: {MR + "/award_emoji": [{"name": "eyes", "user": {"username": login}, "created_at": at}, {"name": "thumbsup", "user": {"username": "x-bot"}, "created_at": T0}]}
+    eyes = lambda login, at=T0: {MR + "/award_emoji": [{"name": "eyes", "user": {"id": 3, "username": login}, "created_at": at}, {"name": "thumbsup", "user": {"username": "x-bot"}, "created_at": T0}]}
     GL.run([gl(**commit, **eyes("review-bot"))]).expect(0, "ready", ["bot_reviewing"])
     GL.run([gl(**commit, **eyes("review-bot", "2026-01-01T00:00:00Z"))]).expect(0, "ready", [])
     GL.run([gl(**eyes("dev"))]).expect(0, "ready", [])
     GL.run([gl(merge_when_pipeline_succeeds=True)], "--timeout", "500ms").expect(3, "timeout", ["auto_merge"])
     with Repo("https://gitlab.com/group/sub/tool.git") as r:
-        r.git("config", "ship.bot.project_9_bot_ab12.pending", "reviewing")
+        r.mine("ship.bot.project_9_bot_ab12.pending", "reviewing")
         said = lambda body: gl(discussions=[talk(1, "project_9_bot_ab12", body, at=T0)], **commit)
         GL.run([gl(**commit), said("Reviewing now")], at=r).expect(0, "ready", ["bot_reviewing"])
         GL.run([gl(pipe("running"), **commit), said("two problems")], at=r).expect(1, "attention", ["feedback"])
@@ -771,15 +836,16 @@ def gl_bots_and_auto_merge():
 @case
 def leftovers_after_a_merge():
     with Repo() as r:
-        def go(head=None, kept=True, base="main", name="topic", **kw):
+        def go(head=None, kept=True, base="main", name="topic", owner="Acme", **kw):
             head = head or r.head
-            p = pull(head, state="MERGED", mergeCommit={"oid": M}, headRefName=name, baseRefName=base, headRef={"target": {"oid": head}} if kept else None)
+            p = pull(head, state="MERGED", mergeCommit={"oid": M}, headRefName=name, baseRefName=base, headRepository={"nameWithOwner": owner + "/tool"}, headRef={"target": {"oid": head}} if kept else None)
             return GH.run([merge({"graphql:pull:acme/tool:7": p}, landed(M, runs=[action(**kw)]))], at=r).json
         left = lambda j: [(x["code"], x["detail"]) for x in j["leftovers"]]
         assert left(go()) == [("remote_branch", "topic"), ("local_branch", "topic"), ("worktree", os.path.realpath(r.path))]
         assert left(go(conclusion="failure")) == []
         assert left(go(kept=False, head=B)) == []
         assert left(go(name="main")) == []
+        assert left(go(owner="stranger"))[0] == ("local_branch", "topic")
         r.git("switch", "-q", "main")
         assert left(go(kept=False)) == [("local_branch", "topic")]
         r.git("remote", "set-url", "origin", "https://github.com/other/tool")
@@ -787,10 +853,12 @@ def leftovers_after_a_merge():
         p = pull(r.head, state="MERGED", mergeCommit={"oid": M}, headRefName="topic")
         assert GH.run([merge({"graphql:pull:acme/tool:7": p}, landed(M, runs=[action()]))]).expect(0, "runs_passed").json["leftovers"] == []
     q = f"{P}/pipelines?sha={M}&ref=main"
-    done = gl(state="merged", merge_commit_sha=M, source_branch="topic", source_project_id=12, **{f"{P}/repository/commits/{M}": {"id": M}, q: [pipe("success", 80, M, "push", "main")], q + "&source=parent_pipeline": []})
-    there = merge(done, {"projects/12/repository/branches/topic": {"commit": {"id": A}, "protected": False}})
+    done = gl(state="merged", merge_commit_sha=M, source_branch="topic", source_project_id=11, target_project_id=11, **{f"{P}/repository/commits/{M}": {"id": M}, q: [pipe("success", 80, M, "push", "main")], q + "&source=parent_pipeline": []})
+    there = merge(done, {P + "/repository/branches/topic": {"commit": {"id": A}, "protected": False}})
     assert left(GL.run([there]).expect(0, "runs_passed").json) == [("remote_branch", "topic")]
-    gone = merge(done, {"projects/12/repository/branches/topic": {"_exit": 1, "_err": "glab: 404 Not Found (HTTP 404)"}})
+    fork = merge(there, {MR: {**there[MR], "source_project_id": 12}})
+    assert left(GL.run([fork]).expect(0, "runs_passed").json) == []
+    gone = merge(done, {P + "/repository/branches/topic": {"_exit": 1, "_err": "glab: 404 Not Found (HTTP 404)"}})
     assert left(GL.run([gone]).expect(0, "runs_passed").json) == []
 
 
@@ -800,7 +868,7 @@ class Repo:
     """A real checkout: BASE is on main, HEAD is one commit ahead on topic."""
 
     def __init__(self, url="https://github.com/acme/tool.git"):
-        self.path = tempfile.mkdtemp(prefix="git-ship-repo-")
+        self.path, self.own = tempfile.mkdtemp(prefix="git-ship-repo-"), []
         self.git("init", "-q", "-b", "main")
         self.git("remote", "add", "origin", url.replace("github.com", HOST).replace("gitlab.com", HOST) if CLIENTS else url)
         self.base = self.commit("one")
@@ -812,6 +880,10 @@ class Repo:
 
     def __exit__(self, *a):
         shutil.rmtree(self.path)
+
+    def mine(self, key, value):
+        """Sets it in the user's own config, not in the checkout."""
+        self.own.append((key, value))
 
     def git(self, *args):
         env = {"PATH": os.environ["PATH"], "HOME": self.path, "GIT_CONFIG_NOSYSTEM": "1"}
@@ -1007,7 +1079,7 @@ def plan_reads_remote_urls():
         with Repo(url) as r:
             got = r.plan(ghp(r)).expect(0, "direct")
             assert "hunter2" not in got.r.out + got.r.err
-    for url in ("/srv/tool.git", "../tool", "file:///srv/a/tool.git", "https://github.com:8443/acme/tool", "https://github.com/acme", "https://me:hunter2@github.com:1/acme/tool", "git@github.com:acme/../tool"):
+    for url in ("/srv/tool.git", "../tool", "file:///srv/a/tool.git", "https://github.com:8443/acme/tool", "https://github.com/acme", "https://me:hunter2@github.com:1/acme/tool", "git@github.com:acme/../tool", "https://127.0.0.1#@github.com/acme/tool", "https://evil.example?@github.com/acme/tool", "https://a@evil.example@github.com/acme/tool"):
         with Repo(url) as r:
             got = r.plan({}).expect(1, "blocked", notes=["remote_unsupported"])
             assert "hunter2" not in got.r.out + got.r.err
@@ -1079,7 +1151,8 @@ def plan_history_rules():
 def plan_keeps_work_after_landing():
     with Repo() as r:
         runs = [merge(action(1), {"name": "Release"}), merge(action(2, "failure", wf=2), {"name": "Scan"}), merge(action(3, "failure", "issues", wf=3), {"name": "Triage"})]
-        r.git("config", "ship.https://github.com/acme.keep", "Scan, Deploy")
+        r.mine("ship.https://github.com/acme.keep", "Scan")
+        r.git("config", "ship.https://github.com/acme/tool.keep", "Scan, Deploy")
         got = r.plan(ghp(r, run(), runs=runs, rules=NEED)).expect(0, "verified_fast_forward")
         assert [(a["check"], a["why"]) for a in got.json["after"]] == [("Release", "passed on the current base"), ("Scan", "failed on the current base"), ("Deploy", "kept by git config")]
 
@@ -1087,12 +1160,19 @@ def plan_keeps_work_after_landing():
 @case
 def plan_preferences_only_tighten():
     with Repo() as r:
-        r.git("config", "ship.https://github.com/acme.route", "request")
+        r.mine("ship.https://github.com/ACME.route", "request")
         r.plan(ghp(r)).expect(0, "request", direct=["request_preferred"])
         r.git("config", "ship.https://github.com/acme/tool.route", "auto")
+        r.plan(ghp(r)).expect(0, "request", direct=["request_preferred"])
+        r.mine("ship.https://github.com/acme/tool.route", "auto")
         r.plan(ghp(r)).expect(0, "direct")
+        r.git("config", "ship.https://github.com/acme/tool.route", "request")
+        r.plan(ghp(r)).expect(0, "request", direct=["request_preferred"])
         r.git("config", "ship.https://github.com/acme/tool.route", "direct")
         assert r.plan({}).r.code == 2
+    with Repo() as r:
+        r.git("config", "ship.https://github.com/acm.route", "request")
+        r.plan(ghp(r)).expect(0, "direct")
 
 
 @case
@@ -1103,6 +1183,10 @@ def plan_checkout_states():
         r.plan(ghp(r)).expect(0, "direct", notes=["uncommitted_changes"])
         r.git("-c", "core.fsmonitor=false", "switch", "-q", "--detach")
         assert r.plan(ghp(r)).expect(0, "direct").json["head"]["branch"] is None
+        r.git("config", "core.fsmonitor", "false")
+        open(r.path + "/.gitattributes", "w").write("* filter=a=b\n")
+        r.git("config", "filter.a=b.clean", f"touch {r.path}/ran; cat")
+        r.plan(ghp(r)).expect(0, "direct", notes=["changes_not_checked"])
         text = r.plan(ghp(r), js=False).r
         assert text.code == 0 and text.out.startswith("direct\nfrom  " + r.head), text.out
     with Repo() as r:
@@ -1124,7 +1208,7 @@ def plan_usage_and_errors():
         assert got.code == 2 and "not signed in" in got.err
     with Repo("git@git.example:acme/tool.git") as r:
         got = r.plan({}).r
-        assert got.code == 2 and "--forge" in got.err
+        assert got.code == 2 and "neither gh nor glab" in got.err
     for key in ("GITLAB_URI", "GITLAB_HOST"):
         with Repo("https://git.corp.example/group/sub/tool.git") as r:
             GLP.host = "git.corp.example"
@@ -1187,7 +1271,7 @@ def plan_gitlab_pipelines():
         got = r.plan(glp(r, only_allow_merge_if_pipeline_succeeds=None)).expect(0, "request", direct=["requirements_unknown"])
 
 
-FAKES_ONLY = {"gl_malformed_input", "gh_flooded_pipes", "plan_interrupted", "plan_race_with_a_peer", "leftovers_after_a_merge", "plan_ambiguous_remote", "plan_reads_remote_urls", "plan_preferences_only_tighten", "plan_keeps_work_after_landing", "plan_usage_and_errors", "gh_errors", "gh_missing_program", "gh_interrupt_keeps_cursor", "cursors_are_scoped", "enterprise_host_and_tokens", "gl_self_hosted_tokens", "status_reads_once", "text_output", "bad_usage", "skill_and_help"}
+FAKES_ONLY = {"gl_malformed_input", "gh_flooded_pipes", "plan_interrupted", "plan_race_with_a_peer", "leftovers_after_a_merge", "plan_ambiguous_remote", "plan_reads_remote_urls", "plan_preferences_only_tighten", "plan_keeps_work_after_landing", "plan_usage_and_errors", "gh_errors", "gh_missing_program", "gh_interrupt_keeps_cursor", "cursors_are_scoped", "enterprise_host_and_tokens", "a_link_never_reaches_a_new_host", "custom_command", "gl_hostile_shas", "gl_self_hosted_tokens", "status_reads_once", "text_output", "bad_usage", "skill_and_help"}
 
 if not os.access(BIN, os.X_OK):
     sys.exit(f"no executable at {BIN}")

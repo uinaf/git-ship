@@ -62,8 +62,21 @@ pub struct Snapshot {
 }
 
 pub fn reason(code: str, detail: str, url: Option<str>) -> Reason {
-    let known: Option<str> = if detail.is_empty() { .None } else { .Some(detail.clone()) }
-    Reason { code: code.clone(), detail: known, url: url.clone() }
+    let known: Option<str> = if detail.is_empty() { .None } else { .Some(plain(detail, 1000)) }
+    Reason { code: code.clone(), detail: known, url: web_link(url) }
+}
+
+/// A link that is safe to print, or nothing.
+pub fn web_link(url: Option<str>) -> Option<str> {
+    let .Some(text) = url else { return .None }
+    let clean = plain(text, 2000)
+    if clean != text || clean.contains(" ") || !(clean.starts_with("https://") || clean.starts_with("http://")) { return .None }
+    .Some(clean)
+}
+
+pub fn known_sha(text: str) -> str fails { ReadError } {
+    if !is_sha(text) { fail ReadError.Transient("the forge returned an unusable SHA") }
+    text.clone()
 }
 
 pub fn is_bot_name(name: str) -> bool {

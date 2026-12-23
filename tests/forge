@@ -15,7 +15,17 @@ def refuse(why):
 
 
 note("pids", str(os.getpid()))
-note("env", json.dumps({k: os.environ[k] for k in os.environ if "TOKEN" in k or k in ("GITLAB_API_HOST", "GH_DEBUG", "GH_REPO", "GH_PROMPT_DISABLED")}))
+note("env", json.dumps({k: os.environ[k] for k in os.environ if "TOKEN" in k or k in ("GITLAB_API_HOST", "GH_DEBUG", "GH_REPO", "GH_PROMPT_DISABLED", "GH_CONFIG_DIR")}))
+if argv[:2] == ["config", "get"]:
+    host = argv[-1]
+    if argv[2:-1] not in (["user", "-h"], ["user", "--global", "--host"], ["api_host", "--global", "--host"]):
+        refuse("an unknown setting")
+    note("asked", host)
+    if host in lab["known"]:
+        print("me")
+    elif tool == "gh":
+        sys.exit('could not find key "user"')
+    sys.exit()
 if argv[:3] != ["api", "--hostname", lab["host"]]:
     refuse("wrong host")
 rest = argv[3:]

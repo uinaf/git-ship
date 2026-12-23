@@ -129,6 +129,6 @@ test "settling restarts when a check changes" {
 test "a cursor survives a round trip" {
     let t = Target { forge: .GitLab, host: "gitlab.com", project: "a/b/c", subject: .Change(5) }
     let m = Memory { viewer: "me", head: SHA_A.clone(), mark: 7, seen: ["1", "2"] }
-    let back = parse_cursor(encode_cursor(t, m), t)?
+    let back = parse_cursor(encode_cursor(t, m), t, 10)?
     assert back.head == m.head && back.mark == 7 && back.seen.len() == 2 && back.viewer == "me"
 }
