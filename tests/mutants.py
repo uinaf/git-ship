@@ -9,7 +9,7 @@ MUTANTS = [
     ("accept any app", "decide.blood", "=> want == got", "=> want == got || true", "gh_wrong_app_does_not_count"),
     ("trust hidden rules", "decide.blood", "if snap.required is .None { blockers", "if false { blockers", "gh_hidden_rules_are_unknown"),
     ("swallow feedback on push", "watch.blood", ".Some(encode_cursor(s.q.target, Memory { head: snap.head.clone(), ..m.clone() }))", ".Some(seen)", "gh_push_does_not_swallow_feedback"),
-    ("wake for strangers", "decide.blood", "if a.trusted && is_news", "if is_news", "gh_outsider_never_wakes"),
+    ("wake for strangers", "decide.blood", "if a.trusted && !a.quiet && is_news", "if !a.quiet && is_news", "gh_outsider_never_wakes"),
     ("skip settling", "decide.blood", "quiet < p.settle || ", "", "gh_ready"),
     ("leave the process group", "process.blood", "{ stdin: .Null,", "{ stdin: .Null, own_group: false,", "gh_interrupt_keeps_cursor"),
     ("keep foreign tokens", "process.blood", ".Some(name) => name != host, .None => host != \"gitlab.com\"", ".Some(_) => false, .None => false", "gl_self_hosted_tokens"),
@@ -26,6 +26,10 @@ MUTANTS = [
     ("reuse a check the queue repeats", "plan.blood", "if f.landing.retests {", "if false {", "plan_queue_retests"),
     ("ignore the GitLab push rule", "gitlab.blood", "if !granted {", "if false {", "plan_gitlab_routes"),
     ("ignore hidden GitLab push rules", "gitlab.blood", "if !absent {", "if false {", "plan_gitlab_routes"),
+    ("wake for silenced bots", "decide.blood", "a.trusted && !a.quiet && is_news", "a.trusted && is_news", "gh_bot_rules"),
+    ("forget an edited bot comment", "cursor.blood", "for a in snap.activity { if !a.quiet && a.at + OVERLAP_NS", "for a in snap.activity { if a.at + OVERLAP_NS", "gh_bot_rules"),
+    ("call a queued change ready", "github.blood", "if p.is_in_merge_queue ?? false {", "if false {", "gh_queue_and_auto_merge"),
+    ("offer to delete unmerged work", "checkout.blood", "?? \"\") != change.head {", "?? \"\") == \"\" {", "leftovers_after_a_merge"),
     ("print escapes", "process.blood", "if c >= 32 && ", "if ", "text_output"),
 ]
 lab = threading.Lock()

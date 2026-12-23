@@ -51,7 +51,7 @@ struct GhParents { nodes: Vec<GhOid> }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-struct GhCommit { oid: str, url: Option<str>, parents: Option<GhParents>, status_check_rollup: Option<GhRollup> }
+struct GhCommit { oid: str, committed_date: Option<str>, url: Option<str>, parents: Option<GhParents>, status_check_rollup: Option<GhRollup> }
 
 @derive(std.Json)
 struct GhCommitNode { commit: GhCommit }
@@ -83,6 +83,7 @@ struct GhPost {
     state: Option<str>
     published_at: Option<str>
     submitted_at: Option<str>
+    body: Option<str>
     url: Option<str>
     commit: Option<GhOid>
 }
@@ -99,6 +100,23 @@ struct GhThread { is_resolved: bool, comments: GhPosts }
 struct GhThreads { page_info: GhPage, nodes: Vec<GhThread> }
 
 @derive(std.Json)
+struct GhRef { target: Option<GhOid> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct GhAutoMerge { enabled_at: Option<str> }
+
+@derive(std.Json)
+struct GhPerson {
+    login: str
+    @std.Json(rename: "type")
+    kind: str
+}
+
+@derive(std.Json)
+struct GhReaction { user: Option<GhPerson>, created_at: str }
+
+@derive(std.Json)
 @std.Json(rename_all: "camelCase")
 struct GhPull {
     url: str
@@ -108,6 +126,10 @@ struct GhPull {
     review_decision: Option<str>
     head_ref_oid: str
     base_ref_name: str
+    head_ref_name: Option<str>
+    head_ref: Option<GhRef>
+    is_in_merge_queue: Option<bool>
+    auto_merge_request: Option<GhAutoMerge>
     merge_commit: Option<GhOid>
     potential_merge_commit: Option<GhCommit>
     commits: GhCommits
@@ -282,6 +304,14 @@ priv fn add_posts(mut activity: Vec<Activity>, posts: Vec<GhPost>) fails { ReadE
     }
 }
 
+priv fn add_notes(mut notes: Vec<BotNote>, posts: Vec<GhPost>) fails { ReadError } {
+    for p in posts {
+        let at: str = p.submitted_at.clone() ?? (p.published_at.clone() ?? "")
+        if at.is_empty() { continue }
+        if p.body is .Some(body) { notes.push(BotNote { id: p.id.clone(), at: instant(at)?, author: login(p.author), body: body.clone() }) }
+    }
+}
+
 priv fn pinned(id: Option<i64>) -> Option<u64> {
     match id { .Some(n) => if n > 0 { .Some(n.to_u64()) } else { .None }, .None => .None }
 }
@@ -362,11 +392,11 @@ priv fn pull_blockers(p: GhPull, head: str) -> Vec<Reason> {
     out
 }
 
-pub fn github_pull(t: Target, number: u64) -> Snapshot needs { Client } fails { ReadError } {
+pub fn github_pull(t: Target, number: u64, rules: Vec<BotRule>) -> Snapshot needs { Client } fails { ReadError } {
     let query = """
-query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:String){viewer{__typename login} repository(owner:$$owner,name:$$repo){pullRequest(number:$$number){url state isDraft mergeStateStatus reviewDecision headRefOid baseRefName mergeCommit{oid} potentialMergeCommit{oid parents(first:2){nodes{oid}} statusCheckRollup{contexts(first:100){@CONTEXTS}}} commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100,after:$$checks){@CONTEXTS}}}}} reviewRequests(first:100){nodes{requestedReviewer{__typename ...on User{login} ...on Bot{login} ...on Team{slug} ...on Mannequin{login}}}} reviews(last:100){nodes{@AUTHORED state submittedAt url}} latestOpinionatedReviews(first:100){nodes{@AUTHORED state url commit{oid}}} comments(last:100){nodes{@AUTHORED publishedAt url}} reviewThreads(first:100,after:$$threads){pageInfo{hasNextPage endCursor} nodes{isResolved comments(last:50){nodes{@AUTHORED publishedAt url}}}}}}}
+query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:String){viewer{__typename login} repository(owner:$$owner,name:$$repo){pullRequest(number:$$number){url state isDraft mergeStateStatus reviewDecision headRefOid baseRefName headRefName headRef{target{oid}} isInMergeQueue autoMergeRequest{enabledAt} mergeCommit{oid} potentialMergeCommit{oid parents(first:2){nodes{oid}} statusCheckRollup{contexts(first:100){@CONTEXTS}}} commits(last:1){nodes{commit{oid committedDate statusCheckRollup{contexts(first:100,after:$$checks){@CONTEXTS}}}}} reviewRequests(first:100){nodes{requestedReviewer{__typename ...on User{login} ...on Bot{login} ...on Team{slug} ...on Mannequin{login}}}} reviews(last:100){nodes{@AUTHORED state submittedAt url@BODY}} latestOpinionatedReviews(first:100){nodes{@AUTHORED state url commit{oid}}} comments(last:100){nodes{@AUTHORED publishedAt url@BODY}} reviewThreads(first:100,after:$$threads){pageInfo{hasNextPage endCursor} nodes{isResolved comments(last:50){nodes{@AUTHORED publishedAt url}}}}}}}
 """
-    query = query.replace("@CONTEXTS", CONTEXTS).replace("@AUTHORED", AUTHORED).trim()
+    query = query.replace("@CONTEXTS", CONTEXTS).replace("@AUTHORED", AUTHORED).replace("@BODY", if rules.is_empty() { "" } else { " body" }).trim()
     let checks: Vec<Latest> = []
     let activity: Vec<Activity> = []
     let unresolved: u64 = 0
@@ -375,6 +405,8 @@ query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:Str
     let threads_after = ""
     let head = ""
     let required_known = true
+    let notes: Vec<BotNote> = []
+    let head_at: i64 = 0
     for _page in 0..PAGE_LIMIT {
         let vars: Vec<str> = ["number=$number"]
         if !checks_after.is_empty() { vars.push("checks=$checks_after") }
@@ -389,6 +421,7 @@ query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:Str
         let more = false
         for node in p.commits.nodes {
             if node.commit.oid != head { fail .Transient("the head moved while reading") }
+            if node.commit.committed_date is .Some(at) { head_at = instant(at)? }
             if node.commit.status_check_rollup is .Some(rollup) {
                 add_contexts(mut checks, rollup.contexts.nodes, head, .None)
                 if rollup.contexts.page_info.end_cursor is .Some(cursor) { checks_after = cursor.clone() }
@@ -406,6 +439,8 @@ query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:Str
         if first {
             add_posts(mut activity, p.reviews.nodes)?
             add_posts(mut activity, p.comments.nodes)?
+            add_notes(mut notes, p.comments.nodes)?
+            add_notes(mut notes, p.reviews.nodes)?
             if p.potential_merge_commit is .Some(merge) {
                 let ours = false
                 if merge.parents is .Some(parents) { for o in parents.nodes { if o.oid == head { ours = true } } }
@@ -426,14 +461,25 @@ query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:Str
         let landed: Option<str> = if p.merge_commit is .Some(m) { .Some(m.oid.clone()) } else { .None }
         let snap = Snapshot { viewer: login(.Some(data.viewer.clone())), url: p.url.clone(), life, head: head.clone(), base: p.base_ref_name.clone(), landed, activity }
         for found in checks { snap.checks.push(found.check.clone()) }
+        if p.head_ref_name is .Some(name) {
+            let kept = if p.head_ref is .Some(r) { if r.target is .Some(o) { o.oid == head } else { false } } else { false }
+            snap.source = .Some(Source { name: name.clone(), kept })
+        }
         if !(life is .Open) { return snap }
+        let link: Option<str> = .Some(p.url.clone())
         snap.mergeable = p.merge_state_status == "CLEAN" || p.merge_state_status == "HAS_HOOKS" || p.merge_state_status == "UNSTABLE"
         snap.blockers = pull_blockers(p, head)
         if unresolved > 0 { snap.blockers.push(reason("unresolved_threads", "$unresolved", thread_url)) }
         if p.merge_state_status == "UNKNOWN" { snap.waits.push(reason("merge_state_computing", "", .None)) }
         for r in p.review_requests.nodes {
-            if r.requested_reviewer is .Some(a) { if a.kind == "Bot" { snap.bots.push(login(.Some(a.clone()))) } }
+            if r.requested_reviewer is .Some(a) { if a.kind == "Bot" { add_bot(mut snap, login(.Some(a.clone()))) } }
         }
+        for r in client_list<GhReaction>("repos/${t.project}/issues/$number/reactions?content=eyes")? {
+            if r.user is .Some(u) { if u.kind == "Bot" && instant(r.created_at)? >= head_at { add_bot(mut snap, u.login.replace("[bot]", "")) } }
+        }
+        apply_bot_rules(mut snap, notes, rules, head_at)
+        if p.is_in_merge_queue ?? false { snap.waits.push(reason("in_merge_queue", "", link)) }
+        if p.auto_merge_request.is_some() && snap.blockers.is_empty() { snap.waits.push(reason("auto_merge", "", link)) }
         snap.required = match (try github_rules(t, p.base_ref_name)) {
             .Ok(rules) => if required_known { .Some(rules.clone()) } else { .None }
             .Err(.Denied(_)) => .None
@@ -567,8 +613,8 @@ pub fn github_landing(t: Target, branch: Option<str>) -> Landing needs { Client 
     out
 }
 
-pub layer Forge.GitHub(t: view Target): Forge needs { Client } {
-    fn change(number: u64) -> Snapshot fails { ReadError } { github_pull(t, number)? }
+pub layer Forge.GitHub(t: view Target, rules: view Vec<BotRule>): Forge needs { Client } {
+    fn change(number: u64) -> Snapshot fails { ReadError } { github_pull(t, number, rules)? }
     fn commit(sha: str, branch: Option<str>) -> Snapshot fails { ReadError } { github_commit(t, sha, branch)? }
     fn landing(branch: Option<str>) -> Landing fails { ReadError } { github_landing(t, branch)? }
     fn evidence(sha: str) -> Option<Vec<Check>> fails { ReadError } { github_evidence(t, sha)? }

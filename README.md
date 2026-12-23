@@ -42,8 +42,10 @@ and why it rules out the others.
 
 `git ship watch` returns when a check fails, someone gives feedback, the head
 moves, the change is ready, or it closes. After a merge it follows the runs on
-the landed commit. It works with GitHub and GitLab, including self-hosted
-instances, and it only reads.
+the landed commit, then lists the branches and worktrees that are left over.
+
+git-ship only reads. It works with GitHub and GitLab, including self-hosted
+instances.
 
 There is no service or daemon, and nothing to configure. git-ship calls
 [`gh`](https://cli.github.com) and [`glab`](https://docs.gitlab.com/cli/) with
@@ -88,6 +90,20 @@ git ship watch <url> --json             # one JSON object on stdout
 **For agents:** `git ship skill` prints a skill you can save, or copy
 [`skills/git-ship`](skills/git-ship/SKILL.md).
 
+## Quiet a noisy bot
+
+A review bot that is working gets five minutes before `ready`. git-ship notices
+a requested review or an eyes reaction. If your bot says so in a comment
+instead, or posts comments nobody needs, name the text once:
+
+```sh
+git config --global --add ship.bot.review-bot.pending 'Review in progress'
+git config --global --add ship.bot.review-bot.ignore 'No issues found'
+```
+
+The bot's comments and reviews that contain the text don't wake `watch`. Inline
+review comments always do. Case doesn't matter.
+
 ## What `ready` means
 
 The change is open, its required checks passed on the current head, nothing
@@ -100,6 +116,7 @@ permission to merge.
 - If the forge hides the rules, you get `requirements_unknown`.
 - On GitHub, a required approval must name the current head, even if GitHub
   still accepts an older one.
+- A change in a merge queue, or set to merge by itself, keeps `watch` waiting.
 - `runs_passed` says nothing about whether a deployment works.
 
 ## What a plan promises

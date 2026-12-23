@@ -101,7 +101,7 @@ class Lab:
     def __init__(self, tool, host, url, ticks):
         self.tool, self.host, self.url, self.ticks = tool, host, url, ticks
 
-    def run(self, steps, *args, cmd="watch", env=None, sig=None, url=None, js=True, fast=True, path=True, repo=None):
+    def run(self, steps, *args, cmd="watch", env=None, sig=None, url=None, js=True, fast=True, path=True, repo=None, at=None):
         if CLIENTS:
             host = {"GH_HOST": HOST, "GH_ENTERPRISE_TOKEN": "s3cret", "GITLAB_HOST": HOST, "GITLAB_TOKEN": "s3cret", "SSL_CERT_FILE": CERT}
             env, path = {**host, **(env or {})}, False
@@ -116,12 +116,14 @@ class Lab:
             json.dump({"host": self.host, "ticks": self.ticks, "steps": steps}, open(d + "/lab.json", "w"))
             argv = [BIN, cmd, url or self.url, *(FAST if fast else []), *(["--json"] if js else []), *args]
             if repo:
-                os.symlink(ROOT + "/tests/git", f"{d}/bin/git")
                 argv = [BIN, "plan", *(["--json"] if js else []), *args]
-                before = repo.state()
+            at = repo or at
+            if at:
+                os.symlink(ROOT + "/tests/git", f"{d}/bin/git")
+                before = at.state()
             full = {"PATH": f"{d}/bin:" + (os.environ["PATH"] if path or CLIENTS else ""), "HOME": d, "LAB_DIR": d, "GIT_CONFIG_NOSYSTEM": "1", **(env or {})}
             t = time.monotonic()
-            p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=full, start_new_session=True, cwd=repo.path if repo else None)
+            p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=full, start_new_session=True, cwd=at.path if at else d)
             if sig:
                 while not os.path.exists(d + "/hanging") and time.monotonic() - t < 10:
                     time.sleep(0.01)
@@ -145,8 +147,8 @@ class Lab:
             for x in r.orphans:
                 os.kill(x, 9)
             r.json = json.loads(out) if js and out.strip() else None
-            if repo:
-                assert repo.state() == before, "the plan changed the checkout"
+            if at:
+                assert at.state() == before, "git-ship changed the checkout"
             return r
         finally:
             shutil.rmtree(d)
@@ -226,7 +228,7 @@ RULED = merge(OPEN, {"repos/acme/tool/rules/branches/main": rules(("verify", 153
 
 
 def gh(p, base=RULED, **more):
-    return merge(base, {"graphql:pull:acme/tool:7": p, **more})
+    return merge(base, {"graphql:pull:acme/tool:7": p, "repos/acme/tool/issues/7/reactions?content=eyes": [], **more})
 
 
 @case
@@ -506,7 +508,7 @@ def gl(pipeline=pipe(), jobs=(job(),), merge_status="mergeable", head=A, reviewe
     mr.update(kw)
     s = {"user": {"username": "me"}, P + "/members/all": [{"id": 1, "username": "dev", "access_level": 30}, {"id": 2, "username": "guest", "access_level": 10}, {"id": 3, "username": "project_9_bot_ab12", "access_level": 20}, {"id": 4, "username": "human-bot", "access_level": 20}],
          "users/3": {"username": "project_9_bot_ab12", "bot": True}, "users/4": {"username": "human-bot", "bot": False}, MR: mr,
-         MR + "/reviewers": list(reviewers), MR + "/discussions": list(discussions), MR + "/pipelines": []}
+         MR + "/reviewers": list(reviewers), MR + "/discussions": list(discussions), MR + "/pipelines": [], MR + "/award_emoji": []}
     if pipeline:
         s[f"projects/{pipeline['project_id']}/pipelines/{pipeline['id']}/jobs"] = list(jobs)
     return merge(s, more)
@@ -609,7 +611,7 @@ def gl_self_hosted_tokens():
 @case
 def status_reads_once():
     r = GH.run([gh(pull(A, [run()]))], cmd="status", fast=False).expect(0, "ready", [])
-    assert r.ms < 3000 and len(r.calls) == 3
+    assert r.ms < 3000 and len(r.calls) == 4
     GH.run([gh(pull(A, [run(conclusion=None)]))], cmd="status", fast=False).expect(3, "pending", ["check_pending"])
     GL.run([gl(pipe("failed"))], cmd="status", fast=False).expect(1, "attention", ["check_failed"])
 
@@ -638,6 +640,97 @@ def skill_and_help():
     assert out("skill").stdout == open(ROOT + "/skills/git-ship/SKILL.md").read()
     assert out("--help").returncode == 0 and "git ship watch" in out("--help").stdout
     assert out().returncode == 2 and out("--version").stdout == "git-ship 0.1.0\n"
+
+
+@case
+def gh_eyes_mean_a_bot_is_working():
+    def eyes(login, kind, at):
+        return {"repos/acme/tool/issues/7/reactions?content=eyes": [{"user": {"login": login, "type": kind}, "created_at": at}]}
+    p = pull(A, [run()])
+    p["data"]["repository"]["pullRequest"]["commits"]["nodes"][0]["commit"]["committedDate"] = T0
+    r = GH.run([gh(p, **eyes("reviewer[bot]", "Bot", T0))]).expect(0, "ready", ["bot_reviewing"])
+    assert r.ms >= 250 and r.json["reasons"][0]["detail"] == "reviewer"
+    GH.run([gh(p, **eyes("reviewer[bot]", "Bot", "2026-01-02T03:04:04Z"))]).expect(0, "ready", [])
+    GH.run([gh(p, **eyes("dev", "User", T0))]).expect(0, "ready", [])
+
+
+@case
+def gh_queue_and_auto_merge():
+    GH.run([gh(pull(A, [run()], isInMergeQueue=True, mergeStateStatus="BLOCKED"))], "--timeout", "500ms").expect(3, "timeout", ["in_merge_queue"])
+    GH.run([gh(pull(A, [run()], isInMergeQueue=True)), gh(pull(A, [run()], mergeStateStatus="DIRTY"))]).expect(1, "attention", ["conflicts"])
+    auto = {"autoMergeRequest": {"enabledAt": T0}}
+    GH.run([gh(pull(A, [run()], **auto))], "--timeout", "500ms").expect(3, "timeout", ["auto_merge"])
+    GH.run([gh(pull(A, [run()], isDraft=True, **auto))]).expect(1, "attention", ["draft"])
+
+
+@case
+def gh_bot_rules():
+    with Repo() as r:
+        r.git("config", "--add", "ship.bot.Review-Bot.pending", "Review in progress")
+        r.git("config", "--add", "ship.bot.Review-Bot.ignore", "no issues found")
+        r.git("config", "--add", "ship.bot.Review-Bot.ignore", "Usage limit")
+        def note(id, body, at=T0, login="review-bot", kind="Bot", **kw):
+            return post(id, login, "NONE", at=at, kind=kind, body=body, **kw)
+        def go(*notes, reviews=(), args=()):
+            p = pull(A, [run()], comments={"nodes": list(notes)}, reviews={"nodes": list(reviews)})
+            return GH.run([gh(pull(A, [run(conclusion=None)])), gh(p)], *args, at=r)
+        got = go(note("b1", "**Review in progress** ...")).expect(0, "ready", ["bot_reviewing"])
+        assert got.ms >= 250 and "in progress" not in got.out
+        go(note("b1", "All good, No Issues Found")).expect(0, "ready", [])
+        go(note("b1", "usage limit reached")).expect(0, "ready", [])
+        go(note("b1", "Found a bug")).expect(1, "attention", ["feedback"])
+        go(note("b1", "No issues found", login="dev", kind="User", authorAssociation="MEMBER")).expect(1, "attention", ["feedback"])
+        go(note("b1", "review in progress"), note("b2", "no issues found", at="2026-01-02T03:04:06Z")).expect(0, "ready", [])
+        go(note("b1", "review in progress"), reviews=[note("b2", "x", at="2026-01-02T03:04:06Z", state="COMMENTED")]).expect(1, "attention", ["feedback"])
+        go(reviews=[note("b2", "No issues found", state="COMMENTED")]).expect(0, "ready", [])
+        go(reviews=[note("b2", "Review in progress", state="COMMENTED")]).expect(0, "ready", ["bot_reviewing"])
+        quiet = go(note("b1", "No issues found", login="review-bot", kind="User")).expect(0, "ready", [])
+        assert quiet.json["unread"] == []
+        inline = page([{"isResolved": True, "comments": {"nodes": [note("t1", "No issues found")]}}])
+        GH.run([gh(pull(A, [run(conclusion=None)])), gh(pull(A, [run()], reviewThreads=inline))], at=r).expect(1, "attention", ["feedback"])
+        first = GH.run([gh(pull(A, [run()], comments={"nodes": [note("b1", "review in progress")]}))], at=r).expect(0, "ready", ["bot_reviewing"])
+        GH.run([gh(pull(A, [run()], comments={"nodes": [note("b1", "Found a bug")]}))], "--since", first.cursor, at=r).expect(1, "attention", ["feedback"])
+
+
+@case
+def gl_bots_and_auto_merge():
+    commit = {f"{P}/repository/commits/{A}": {"id": A, "committed_date": T0}}
+    eyes = lambda login, at=T0: {MR + "/award_emoji": [{"name": "eyes", "user": {"username": login}, "created_at": at}, {"name": "thumbsup", "user": {"username": "x-bot"}, "created_at": T0}]}
+    GL.run([gl(**commit, **eyes("review-bot"))]).expect(0, "ready", ["bot_reviewing"])
+    GL.run([gl(**commit, **eyes("review-bot", "2026-01-01T00:00:00Z"))]).expect(0, "ready", [])
+    GL.run([gl(**eyes("dev"))]).expect(0, "ready", [])
+    GL.run([gl(merge_when_pipeline_succeeds=True)], "--timeout", "500ms").expect(3, "timeout", ["auto_merge"])
+    with Repo("https://gitlab.com/group/sub/tool.git") as r:
+        r.git("config", "ship.bot.project_9_bot_ab12.pending", "reviewing")
+        said = lambda body: gl(discussions=[talk(1, "project_9_bot_ab12", body, at=T0)], **commit)
+        GL.run([gl(**commit), said("Reviewing now")], at=r).expect(0, "ready", ["bot_reviewing"])
+        GL.run([gl(pipe("running"), **commit), said("two problems")], at=r).expect(1, "attention", ["feedback"])
+
+
+@case
+def leftovers_after_a_merge():
+    with Repo() as r:
+        def go(head=None, kept=True, base="main", name="topic", **kw):
+            head = head or r.head
+            p = pull(head, state="MERGED", mergeCommit={"oid": M}, headRefName=name, baseRefName=base, headRef={"target": {"oid": head}} if kept else None)
+            return GH.run([merge({"graphql:pull:acme/tool:7": p}, landed(M, runs=[action(**kw)]))], at=r).json
+        left = lambda j: [(x["code"], x["detail"]) for x in j["leftovers"]]
+        assert left(go()) == [("remote_branch", "topic"), ("local_branch", "topic"), ("worktree", os.path.realpath(r.path))]
+        assert left(go(conclusion="failure")) == []
+        assert left(go(kept=False, head=B)) == []
+        assert left(go(name="main")) == []
+        r.git("switch", "-q", "main")
+        assert left(go(kept=False)) == [("local_branch", "topic")]
+        r.git("remote", "set-url", "origin", "https://github.com/other/tool")
+        assert left(go(kept=False)) == [("local_branch", "topic")]
+        p = pull(r.head, state="MERGED", mergeCommit={"oid": M}, headRefName="topic")
+        assert GH.run([merge({"graphql:pull:acme/tool:7": p}, landed(M, runs=[action()]))]).expect(0, "runs_passed").json["leftovers"] == []
+    q = f"{P}/pipelines?sha={M}&ref=main"
+    done = gl(state="merged", merge_commit_sha=M, source_branch="topic", source_project_id=12, **{f"{P}/repository/commits/{M}": {"id": M}, q: [pipe("success", 80, M, "push", "main")], q + "&source=parent_pipeline": []})
+    there = merge(done, {"projects/12/repository/branches/topic": {"commit": {"id": A}, "protected": False}})
+    assert left(GL.run([there]).expect(0, "runs_passed").json) == [("remote_branch", "topic")]
+    gone = merge(done, {"projects/12/repository/branches/topic": {"_exit": 1, "_err": "glab: 404 Not Found (HTTP 404)"}})
+    assert left(GL.run([gone]).expect(0, "runs_passed").json) == []
 
 
 # Plans
@@ -996,7 +1089,7 @@ def plan_gitlab_pipelines():
         got = r.plan(glp(r, only_allow_merge_if_pipeline_succeeds=None)).expect(0, "request", direct=["requirements_unknown"])
 
 
-FAKES_ONLY = {"plan_ambiguous_remote", "plan_reads_remote_urls", "plan_preferences_only_tighten", "plan_keeps_work_after_landing", "plan_usage_and_errors", "gh_errors", "gh_missing_program", "gh_interrupt_keeps_cursor", "cursors_are_scoped", "enterprise_host_and_tokens", "gl_self_hosted_tokens", "status_reads_once", "text_output", "bad_usage", "skill_and_help"}
+FAKES_ONLY = {"leftovers_after_a_merge", "plan_ambiguous_remote", "plan_reads_remote_urls", "plan_preferences_only_tighten", "plan_keeps_work_after_landing", "plan_usage_and_errors", "gh_errors", "gh_missing_program", "gh_interrupt_keeps_cursor", "cursors_are_scoped", "enterprise_host_and_tokens", "gl_self_hosted_tokens", "status_reads_once", "text_output", "bad_usage", "skill_and_help"}
 
 if not os.access(BIN, os.X_OK):
     sys.exit(f"no executable at {BIN}")

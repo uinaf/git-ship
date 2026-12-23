@@ -34,7 +34,11 @@ pub struct Activity {
     pub author: str
     pub trusted: bool
     pub url: Option<str>
+    pub quiet: bool = false
 }
+
+/// The branch a change came from, and whether the forge still has it at the same head.
+pub struct Source { name: str, kept: bool }
 
 pub struct Snapshot {
     pub viewer: str
@@ -50,6 +54,7 @@ pub struct Snapshot {
     pub blockers: Vec<Reason> = []
     pub bots: Vec<str> = []
     pub activity: Vec<Activity> = []
+    pub source: Option<Source> = .None
 }
 
 pub fn reason(code: str, detail: str, url: Option<str>) -> Reason {
