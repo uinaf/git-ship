@@ -1589,7 +1589,7 @@ def landing_ignores_other_branches():
     GH.run([early], url=url).expect(0, "runs_passed", [])
     lab = Lab("gh", "github.com", url, ["graphql:commit:acme/tool:" + M])
     lab.run([early], "--branch", "main").expect(0, "no_runs_observed")
-    lab.run([early, landed(M, runs=[action(3, "failure")])], "--branch", "main").expect(1, "runs_failed", ["check_failed"])
+    lab.run([early, landed(M, runs=[action(3, "failure")])], "--branch", "main", "--appear", "9s").expect(1, "runs_failed", ["check_failed"])
     other = landed(M, runs=[action(1), action(2, "failure", event="workflow_run", wf=2, branch="topic")])
     lab.run([other], "--branch", "main").expect(0, "runs_passed", [])
     GH.run([{}], "--branch", "main").expect(2)
