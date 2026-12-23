@@ -58,6 +58,6 @@ pub fn advance(m: Memory, snap: Snapshot) -> Memory {
     Memory { viewer: snap.viewer.clone(), head: snap.head.clone(), mark, seen }
 }
 
-pub fn is_news(m: Memory, a: Activity, viewer: str) -> bool {
-    a.author != viewer && a.at + OVERLAP_NS >= m.mark && !m.seen.contains(a.id)
+pub fn is_news(m: Memory, a: Activity) -> bool {
+    a.at + OVERLAP_NS >= m.mark && !m.seen.contains(a.id)
 }

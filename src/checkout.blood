@@ -194,10 +194,12 @@ pub fn measure(c: Checkout, tip: str) -> Distance needs { Git } fails { Stopped 
         if line.starts_with("commit ") { all += 1 }
         if line.starts_with("gpgsig") { signed += 1 }
     }
+    let ahead = git_maybe(["merge-base", "--is-ancestor", tip.clone(), c.head.clone()])?.is_some()
+    let behind = git_maybe(["merge-base", "--is-ancestor", c.head.clone(), tip.clone()])?.is_some()
     Distance {
         base_known: true
-        fast_forward: git_maybe(["merge-base", "--is-ancestor", tip.clone(), c.head.clone()])?.is_some()
-        landed: c.head == tip || git_maybe(["merge-base", "--is-ancestor", c.head.clone(), tip.clone()])?.is_some() || git(["rev-parse", "$tip^{tree}"])? == c.tree
+        fast_forward: ahead
+        landed: behind || (!ahead && git(["rev-parse", "$tip^{tree}"])? == c.tree)
         commits: count(["rev-list", "--count", range.clone()])?
         merges: count(["rev-list", "--count", "--merges", range])? > 0
         unsigned: signed < all

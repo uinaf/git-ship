@@ -42,6 +42,12 @@ struct GlCommit { id: str, committed_date: Option<str>, parent_ids: Vec<str> = [
 struct GlJob { name: str, status: str, allow_failure: bool, web_url: Option<str> }
 
 @derive(std.Json)
+struct GlChild { id: u64, project_id: Option<u64>, status: str }
+
+@derive(std.Json)
+struct GlBridge { name: str, status: str, allow_failure: bool, web_url: Option<str>, downstream_pipeline: Option<GlChild> }
+
+@derive(std.Json)
 struct GlReviewer { user: GlUser, state: str }
 
 @derive(std.Json)
@@ -70,6 +76,7 @@ struct GlProject {
     default_branch: Option<str>
     archived: Option<bool>
     merge_trains_enabled: Option<bool>
+    merge_train_enforcement: Option<str>
     merge_pipelines_enabled: Option<bool>
     only_allow_merge_if_pipeline_succeeds: Option<bool>
     forked_from_project: Option<GlOrigin>
@@ -82,7 +89,7 @@ struct GlBranch { commit: GlCommit, protected: bool, can_push: Option<bool> }
 struct GlAccess { access_level: Option<u64>, user_id: Option<u64>, group_id: Option<u64>, deploy_key_id: Option<u64> }
 
 @derive(std.Json)
-struct GlProtected { name: str, push_access_levels: Vec<GlAccess> = [], code_owner_approval_required: Option<bool> }
+struct GlProtected { name: str, push_access_levels: Vec<GlAccess> = [], merge_access_levels: Vec<GlAccess> = [], code_owner_approval_required: Option<bool> }
 
 @derive(std.Json)
 struct GlPushRule {
@@ -99,6 +106,12 @@ struct GlPushRule {
     prevent_secrets: Option<bool>
     reject_non_dco_commits: Option<bool>
 }
+
+@derive(std.Json)
+struct GlPattern { name: str }
+
+@derive(std.Json)
+struct GlApproval { approvals_required: u64, protected_branches: Vec<GlPattern> = [] }
 
 struct GlRole { me: GlUser, level: u64 }
 
@@ -155,6 +168,28 @@ priv fn is_review_note(body: str) -> bool {
     text.starts_with("approved") || text.starts_with("unapproved") || text.starts_with("requested changes")
 }
 
+/// Jobs that start other pipelines. A child pipeline can fail while its parent passes.
+priv fn children(project: str, own: Option<u64>, pipeline: u64, sha: str) -> Vec<Check> needs { Client } fails { ReadError } {
+    let out: Vec<Check> = []
+    let queue: Vec<u64> = [pipeline]
+    let at: u64 = 0
+    while at < queue.len() && at < 20 {
+        for b in client_list<GlBridge>("$project/pipelines/${queue[at]}/bridges")? {
+            if b.status == "skipped" { continue }
+            let state = gitlab_state(b.status, b.allow_failure)
+            if b.downstream_pipeline is .Some(child) {
+                if child.project_id == own && child.status != "skipped" {
+                    state = combine(state, gitlab_state(child.status, false))
+                    queue.push(child.id)
+                }
+            }
+            out.push(Check { name: b.name.clone(), sha: sha.clone(), state, optional: b.allow_failure, url: b.web_url.clone() })
+        }
+        at += 1
+    }
+    out
+}
+
 pub fn gitlab_merge(t: Target, number: u64, people: GlPeople, rules: Vec<BotRule>) -> Snapshot needs { Client } fails { ReadError } {
     let project = "projects/${encoded(t.project)}"
     let base = "$project/merge_requests/$number"
@@ -182,6 +217,7 @@ pub fn gitlab_merge(t: Target, number: u64, people: GlPeople, rules: Vec<BotRule
     let link: Option<str> = .Some(mr.web_url.clone())
     if mr.draft ?? false { snap.blockers.push(reason("draft", "", link)) }
 
+    let status: str = mr.detailed_merge_status.clone() ?? "unknown"
     let current = false
     let running = false
     if mr.head_pipeline is .Some(p) {
@@ -202,8 +238,10 @@ pub fn gitlab_merge(t: Target, number: u64, people: GlPeople, rules: Vec<BotRule
                 let state = gitlab_state(j.status, j.allow_failure)
                 snap.checks.push(Check { name: j.name.clone(), sha: head.clone(), state, optional: j.allow_failure, url: j.web_url.clone() })
             }
+            for c in children(source, p.project_id, p.id, head)? { snap.checks.push(c.clone()) }
         } else {
-            snap.waits.push(reason("pipeline_outdated", "pipeline ${p.id} ran for another revision", p.web_url))
+            let old = reason("pipeline_outdated", "pipeline ${p.id} ran for another revision", p.web_url)
+            if status == "mergeable" { snap.notes.push(old) } else { snap.waits.push(old) }
         }
     } else {
         match (try client_list<GlPipeline>("$base/pipelines")) {
@@ -220,21 +258,28 @@ pub fn gitlab_merge(t: Target, number: u64, people: GlPeople, rules: Vec<BotRule
         }
     }
 
-    let status: str = mr.detailed_merge_status.clone() ?? "unknown"
     let draft = mr.draft ?? false
     match status {
-        "mergeable" => { snap.mergeable = true }
+        "mergeable" => {}
         "unchecked" | "checking" | "preparing" | "approvals_syncing" => { snap.waits.push(reason("merge_state_computing", status, .None)) }
         "ci_still_running" => { snap.waits.push(reason("pipeline_pending", "", link)) }
         "ci_must_pass" if !current || running => { snap.waits.push(reason("pipeline_missing", "", link)) }
         "draft_status" if draft => {}
-        "conflict" => { snap.blockers.push(reason("conflicts", "", link)) }
+        "conflict" => { snap.urgent.push(reason("conflicts", "", link)) }
         "need_rebase" => { snap.blockers.push(reason("behind_base", "", link)) }
         "not_approved" => { snap.blockers.push(reason("review_required", "", link)) }
         other => { snap.blockers.push(reason("merge_blocked", other, link)) }
     }
 
-    for r in client_list<GlReviewer>("$base/reviewers")? {
+    let reviewers = match (try client_list<GlReviewer>("$base/reviewers")) {
+        .Ok(all) => all.clone()
+        .Err(.Denied(_)) => {
+            snap.notes.push(reason("reviews_hidden", "the forge did not show who still has to review", link))
+            []
+        }
+        .Err(e) => fail e
+    }
+    for r in reviewers {
         match r.state {
             "review_failed" => { snap.notes.push(reason("review_failed", r.user.username, link)) }
             "requested_changes" => { snap.blockers.push(reason("changes_requested", r.user.username, link)) }
@@ -282,23 +327,29 @@ pub fn gitlab_merge(t: Target, number: u64, people: GlPeople, rules: Vec<BotRule
 
 pub fn gitlab_commit(t: Target, sha: str, branch: Option<str>, viewer: str) -> Snapshot needs { Client } fails { ReadError } {
     let project = "projects/${encoded(t.project)}"
-    let commit = client_get<GlCommit>("$project/repository/commits/$sha")?
+    let commit = match (try client_get<GlCommit>("$project/repository/commits/$sha")) {
+        .Ok(c) => c.clone()
+        .Err(.Denied(why)) => { if why.ascii_lower_str().contains("commit not found") { fail .Unseen("the commit is not visible") } else { fail .Denied(why.clone()) } }
+        .Err(e) => fail e
+    }
     if commit.id != sha { fail .Transient("the forge returned another commit") }
     let snap = Snapshot { viewer: viewer.clone(), url: commit.web_url.clone() ?? "", life: .Merged, head: sha.clone(), landed: .Some(sha.clone()) }
     let query = "$project/pipelines?sha=$sha"
     if branch is .Some(name) { query = "$query&ref=${encoded(name)}" }
     let found: Vec<Latest> = []
-    for path in [query, "$query&source=parent_pipeline"] {
-        for p in client_list<GlPipeline>(path)? {
-            let source: str = p.source.clone() ?? ""
-            if p.sha != sha || source == "schedule" || p.status == "skipped" { continue }
-            if branch.is_some() && (source == "web" || source == "merge_request_event") { continue }
-            let key: str = if source == "parent_pipeline" { "child ${p.id}" } else { "$source\n${p.branch.clone() ?? ""}" }
-            let check = Check { name: "pipeline ${p.id}", sha: sha.clone(), state: gitlab_state(p.status, false), url: p.web_url.clone() }
-            keep_latest(mut found, Latest { key, id: p.id, check })
-        }
+    let own: Option<u64> = .None
+    for p in client_list<GlPipeline>(query)? {
+        let source: str = p.source.clone() ?? ""
+        if p.sha != sha || source == "schedule" || p.status == "skipped" { continue }
+        if branch.is_some() && (source == "web" || source == "merge_request_event") { continue }
+        let check = Check { name: "pipeline ${p.id}", sha: sha.clone(), state: gitlab_state(p.status, false), url: p.web_url.clone() }
+        keep_newest(mut found, Latest { key: "$source\n${p.branch.clone() ?? ""}", run: p.id, check })
+        own = p.project_id
     }
-    for f in found { snap.checks.push(f.check.clone()) }
+    for f in found {
+        snap.checks.push(f.check.clone())
+        for c in children(project, own, f.run, sha)? { if !c.optional { snap.checks.push(c.clone()) } }
+    }
     snap
 }
 
@@ -326,8 +377,8 @@ pub fn covers(pattern: str, branch: str) -> bool {
     true
 }
 
-priv fn grants(p: GlProtected, role: GlRole) -> bool {
-    for a in p.push_access_levels {
+priv fn grants(levels: Vec<GlAccess>, role: GlRole) -> bool {
+    for a in levels {
         if a.user_id.is_some() && a.user_id == role.me.id { return true }
         if a.user_id is .None && a.group_id is .None && a.deploy_key_id is .None && (a.access_level ?? 0) >= 30 && role.level >= (a.access_level ?? 0) { return true }
     }
@@ -348,7 +399,7 @@ priv fn push_rule_barriers(t: Target, role: GlRole, mut out: Landing) needs { Cl
     match (try client_get<Option<GlPushRule>>("projects/${encoded(t.project)}/push_rule")) {
         .Ok(found) => { rule = found.clone() }
         .Err(.Denied(why)) => {
-            let absent = why.ascii_lower_str().ends_with("(http 404)") && role.level >= 40
+            let absent = is_absent(why) && role.level >= 40
             if !absent { out.barriers.push(reason("rules_hidden", "the forge did not show the push rules", .None)) }
         }
         .Err(e) => fail e
@@ -375,10 +426,29 @@ priv fn protected_barriers(t: Target, role: GlRole, mut out: Landing) needs { Cl
     }
     let granted = false
     for p in rules {
-        if grants(p, role) { granted = true }
+        if grants(p.push_access_levels, role) { granted = true }
+        if grants(p.merge_access_levels, role) { out.can_merge = true }
         if p.code_owner_approval_required ?? false { out.barriers.push(reason("review_required", "code owners must approve", .None)) }
     }
     if !granted { out.barriers.push(reason("push_restricted", "no push rule names this account or its role", .None)) }
+}
+
+/// A direct push skips the approvals that merge requests need.
+priv fn approval_barriers(t: Target, role: GlRole, mut out: Landing) needs { Client } fails { ReadError } {
+    match (try client_list<GlApproval>("projects/${encoded(t.project)}/approval_rules")) {
+        .Ok(rules) => {
+            for r in rules {
+                let here = r.protected_branches.is_empty()
+                for p in r.protected_branches { if covers(p.name, out.branch) { here = true } }
+                if here && r.approvals_required > 0 {
+                    out.barriers.push(reason("review_required", "merge requests need approval", .None))
+                    return
+                }
+            }
+        }
+        .Err(.Denied(why)) => { if !(is_absent(why) && role.level >= 40) { out.barriers.push(reason("rules_hidden", "the forge did not show the approval rules", .None)) } }
+        .Err(e) => fail e
+    }
 }
 
 pub fn gitlab_landing(t: Target, branch: Option<str>) -> Landing needs { Client } fails { ReadError } {
@@ -396,6 +466,7 @@ pub fn gitlab_landing(t: Target, branch: Option<str>) -> Landing needs { Client 
         archived: p.archived ?? false
         can_push: b.can_push ?? false
         queue: trains
+        queue_only: trains && (p.merge_train_enforcement.clone() ?? "").starts_with("enforce")
         retests: trains || (p.merge_pipelines_enabled ?? false)
     }
     if p.forked_from_project is .Some(origin) { out.parent = .Some(origin.path_with_namespace.clone()) }
@@ -403,8 +474,9 @@ pub fn gitlab_landing(t: Target, branch: Option<str>) -> Landing needs { Client 
         out.required = .Some(if needed { [Rule { name: PIPELINE, producer: .None }] } else { [] })
     }
     let role = gitlab_role(t)?
-    if b.protected { protected_barriers(t, role, mut out)? }
+    if b.protected { protected_barriers(t, role, mut out)? } else { out.can_merge = role.level >= 30 }
     push_rule_barriers(t, role, mut out)?
+    approval_barriers(t, role, mut out)?
     out
 }
 
@@ -422,7 +494,7 @@ pub fn gitlab_evidence(t: Target, sha: str) -> Option<Vec<Check>> needs { Client
         let source: str = p.source.clone() ?? ""
         if p.sha != sha || p.status == "skipped" { continue }
         let check = Check { name: PIPELINE, sha: sha.clone(), state: gitlab_state(p.status, false), eligible: source != "schedule" && source != "web", url: p.web_url.clone() }
-        keep_latest(mut found, Latest { key: "$source\n${p.branch.clone() ?? ""}", id: p.id, check })
+        keep_newest(mut found, Latest { key: "$source\n${p.branch.clone() ?? ""}", run: p.id, check })
     }
     .Some([f.check.clone() for f in found])
 }

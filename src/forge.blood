@@ -6,6 +6,27 @@ pub enum Life { Open, Merged, Closed }
 @derive(Copy, Eq)
 pub enum State { Pending, Passed, Failed, Manual }
 
+/// Two results for one name count as the worse one.
+pub fn combine(a: State, b: State) -> State {
+    if a is .Failed || b is .Failed { return .Failed }
+    if a is .Manual || b is .Manual { return .Manual }
+    if a is .Pending || b is .Pending { return .Pending }
+    .Passed
+}
+
+pub struct Latest { key: str, run: u64, check: Check }
+
+/// Keeps the checks of the newest run for each key. One run can have several checks with the same name.
+pub fn keep_newest(mut found: Vec<Latest>, move next: Latest) {
+    let kept: Vec<Latest> = []
+    for f in found {
+        if f.key != next.key || f.run == next.run { kept.push(f.clone()); continue }
+        if f.run > next.run { return }
+    }
+    kept.push(next)
+    found = kept
+}
+
 @derive(Eq, std.Json)
 pub struct Reason {
     pub code: str
@@ -25,6 +46,8 @@ pub struct Check {
     pub producer: Option<u64> = .None
     pub optional: bool = false
     pub eligible: bool = true
+    /// When it finished, if the forge says.
+    pub at: Option<i64> = .None
     pub url: Option<str> = .None
 }
 
@@ -47,7 +70,6 @@ pub struct Snapshot {
     pub head: str
     pub base: str = ""
     pub landed: Option<str> = .None
-    pub mergeable: bool = false
     pub required: Option<Vec<Rule>> = .Some([])
     pub checks: Vec<Check> = []
     pub waits: Vec<Reason> = []

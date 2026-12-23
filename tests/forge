@@ -38,8 +38,8 @@ if tool == "gh" and rest[0] == "graphql":
         fields[key] = value
     if not fields["query"].startswith("query(") or "mutation" in fields["query"]:
         refuse("not a query")
-    kind = "pull" if "number" in fields else "commit"
-    key = f"graphql:{kind}:{fields['owner']}/{fields['repo']}:{fields.get('number') or fields.get('sha')}"
+    kind = "pull" if "number" in fields else "queue" if "queue" in fields else "commit"
+    key = f"graphql:{kind}:{fields['owner']}/{fields['repo']}:{fields.get('number') or fields.get('queue') or fields.get('sha')}"
     if fields.get("checks"):
         key += ":checks=" + fields["checks"]
     if fields.get("threads"):

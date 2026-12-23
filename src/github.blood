@@ -1,6 +1,6 @@
 namespace gitship
 
-const CONTEXTS: str = "pageInfo{hasNextPage endCursor} nodes{__typename ...on CheckRun{databaseId name status conclusion detailsUrl checkSuite{app{databaseId} branch{name} workflowRun{event workflow{databaseId}}}} ...on StatusContext{context state targetUrl}}"
+const CONTEXTS: str = "pageInfo{hasNextPage endCursor} nodes{__typename ...on CheckRun{databaseId name status conclusion completedAt detailsUrl checkSuite{app{databaseId} branch{name} workflowRun{databaseId event workflow{databaseId}}}} ...on StatusContext{context state createdAt targetUrl}}"
 
 const AUTHORED: str = "id author{__typename login} authorAssociation"
 
@@ -16,7 +16,8 @@ struct GhName { name: str }
 struct GhId { database_id: Option<u64> }
 
 @derive(std.Json)
-struct GhWorkflowRun { event: str, workflow: Option<GhId> }
+@std.Json(rename_all: "camelCase")
+struct GhWorkflowRun { database_id: Option<u64>, event: str, workflow: Option<GhId> }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -29,6 +30,8 @@ struct GhContext {
     name: Option<str>
     status: Option<str>
     conclusion: Option<str>
+    completed_at: Option<str>
+    created_at: Option<str>
     details_url: Option<str>
     check_suite: Option<GhSuite>
     context: Option<str>
@@ -117,6 +120,16 @@ struct GhPerson {
 struct GhReaction { user: Option<GhPerson>, created_at: str }
 
 @derive(std.Json)
+struct GhMoment {
+    @std.Json(rename: "__typename")
+    kind: str
+    reason: Option<str>
+}
+
+@derive(std.Json)
+struct GhTimeline { nodes: Vec<GhMoment> }
+
+@derive(std.Json)
 @std.Json(rename_all: "camelCase")
 struct GhNamed { name_with_owner: str }
 
@@ -134,6 +147,7 @@ struct GhPull {
     head_ref: Option<GhRef>
     head_repository: Option<GhNamed>
     is_in_merge_queue: Option<bool>
+    timeline_items: Option<GhTimeline>
     auto_merge_request: Option<GhAutoMerge>
     merge_commit: Option<GhOid>
     potential_merge_commit: Option<GhCommit>
@@ -147,7 +161,10 @@ struct GhPull {
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-struct GhRepository { pull_request: Option<GhPull>, object: Option<GhCommit> }
+struct GhRepository { pull_request: Option<GhPull>, object: Option<GhCommit>, merge_queue: Option<GhQueue> }
+
+@derive(std.Json)
+struct GhQueue { id: str }
 
 @derive(std.Json)
 struct GhData { viewer: GhActor, repository: Option<GhRepository> }
@@ -225,7 +242,7 @@ struct GhRuns { workflow_runs: Vec<GhRun> }
 
 pub fn github_state(status: str, conclusion: Option<str>) -> State {
     let now = status.ascii_lower_str()
-    if now == "action_required" { return .Manual }
+    if now == "action_required" || now == "waiting" { return .Manual }
     if now != "completed" { return .Pending }
     match conclusion {
         .Some(text) => {
@@ -242,19 +259,19 @@ pub fn github_state(status: str, conclusion: Option<str>) -> State {
     }
 }
 
-pub struct Latest { key: str, id: u64, check: Check }
-
-pub fn keep_latest(mut found: Vec<Latest>, move next: Latest) {
-    for i in 0..found.len() {
-        if found[i].key == next.key {
-            if next.id > found[i].id { found[i] = next }
-            return
-        }
-    }
-    found.push(next)
+priv fn moment(text: Option<str>) -> Option<i64> fails { ReadError } {
+    match text { .Some(at) => .Some(instant(at)?), .None => .None }
 }
 
-priv fn add_contexts(mut found: Vec<Latest>, nodes: Vec<GhContext>, sha: str, landed: Option<bool>) {
+/// GitHub ignores the jobs of any other event when it judges required checks.
+priv fn is_eligible(event: str) -> bool {
+    match event {
+        "" | "push" | "pull_request" | "pull_request_review" | "pull_request_target" | "deployment" | "deployment_status" | "dynamic" => true
+        _ => false
+    }
+}
+
+priv fn add_contexts(mut found: Vec<Latest>, nodes: Vec<GhContext>, sha: str, landed: Option<bool>) fails { ReadError } {
     for n in nodes {
         if n.context is .Some(context) {
             let state: State = match n.state {
@@ -262,8 +279,8 @@ priv fn add_contexts(mut found: Vec<Latest>, nodes: Vec<GhContext>, sha: str, la
                 .Some("PENDING") | .Some("EXPECTED") => .Pending
                 _ => .Failed
             }
-            let check = Check { name: context.clone(), sha: sha.clone(), state, url: n.target_url.clone() }
-            keep_latest(mut found, Latest { key: "status\n$sha\n$context", id: 0, check })
+            let check = Check { name: context.clone(), sha: sha.clone(), state, at: moment(n.created_at)?, url: n.target_url.clone() }
+            keep_newest(mut found, Latest { key: "status\n$sha\n$context", run: 0, check })
             continue
         }
         let name: str = n.name.clone() ?? ""
@@ -271,11 +288,13 @@ priv fn add_contexts(mut found: Vec<Latest>, nodes: Vec<GhContext>, sha: str, la
         let event = ""
         let workflow: u64 = 0
         let branch = ""
+        let newest: u64 = n.database_id ?? 0
         if n.check_suite is .Some(suite) {
             if suite.app is .Some(a) { app = a.database_id }
             if suite.branch is .Some(b) { branch = b.name.clone() }
             if suite.workflow_run is .Some(run) {
                 event = run.event.clone()
+                newest = run.database_id ?? 0
                 if run.workflow is .Some(wf) { workflow = wf.database_id ?? 0 }
             }
         }
@@ -285,11 +304,12 @@ priv fn add_contexts(mut found: Vec<Latest>, nodes: Vec<GhContext>, sha: str, la
             sha: sha.clone()
             state: github_state(n.status.clone() ?? "", n.conclusion)
             producer: app
-            eligible: event != "workflow_dispatch" && event != "schedule"
+            eligible: is_eligible(event)
+            at: moment(n.completed_at)?
             url: n.details_url.clone()
         }
         let key = "run\n$sha\n${app ?? 0}\n$workflow\n$event\n$branch\n$name"
-        keep_latest(mut found, Latest { key, id: n.database_id ?? 0, check })
+        keep_newest(mut found, Latest { key, run: newest, check })
     }
 }
 
@@ -392,8 +412,7 @@ priv fn pull_blockers(p: GhPull, head: str) -> Vec<Reason> {
         }
     }
     match p.merge_state_status {
-        "CLEAN" | "HAS_HOOKS" | "UNSTABLE" | "UNKNOWN" | "DRAFT" => {}
-        "DIRTY" => { out.push(reason("conflicts", "", link)) }
+        "CLEAN" | "HAS_HOOKS" | "UNSTABLE" | "UNKNOWN" | "DRAFT" | "DIRTY" => {}
         "BLOCKED" => { if out.is_empty() { out.push(reason("rules_unmet", "", link)) } }
         "BEHIND" => { out.push(reason("behind_base", "", link)) }
         other => { out.push(reason("merge_blocked", other, link)) }
@@ -401,28 +420,29 @@ priv fn pull_blockers(p: GhPull, head: str) -> Vec<Reason> {
     out
 }
 
-/// Workflows on a fork's change that a maintainer must approve create no checks at all.
-priv fn unapproved(t: Target, head: str) -> Vec<Reason> needs { Client } fails { ReadError } {
+/// Workflows on a fork's change that a maintainer must approve create no checks at all. Nothing means the forge hid them.
+priv fn unapproved(t: Target, head: str) -> Option<Vec<Reason>> needs { Client } fails { ReadError } {
     let found: Vec<Latest> = []
     for page in 1..=PAGE_LIMIT {
         let runs = match (try client_get<GhRuns>("repos/${t.project}/actions/runs?head_sha=$head&per_page=$PAGE_SIZE&page=$page")) {
             .Ok(got) => got.workflow_runs.clone()
-            .Err(.Denied(_)) => return []
+            .Err(.Denied(_)) => return .None
             .Err(e) => fail e
         }
         for r in runs {
             if r.event != "pull_request" && r.event != "pull_request_target" { continue }
-            let check = Check { name: r.name.clone() ?? "workflow ${r.workflow_id}", sha: head.clone(), state: github_state(r.status, r.conclusion), url: .Some(r.html_url.clone()) }
-            keep_latest(mut found, Latest { key: "${r.workflow_id}\n${r.event}", id: r.id, check })
+            let held = r.status == "action_required" || (r.conclusion.clone() ?? "") == "action_required"
+            let check = Check { name: r.name.clone() ?? "workflow ${r.workflow_id}", sha: head.clone(), state: if held { .Manual } else { .Passed }, url: .Some(r.html_url.clone()) }
+            keep_newest(mut found, Latest { key: "${r.workflow_id}\n${r.event}", run: r.id, check })
         }
         if runs.len() < PAGE_SIZE { break }
     }
-    [reason("workflow_approval", f.check.name, f.check.url) for f in found if f.check.state is .Manual]
+    .Some([reason("workflow_approval", f.check.name, f.check.url) for f in found if f.check.state is .Manual])
 }
 
 pub fn github_pull(t: Target, number: u64, rules: Vec<BotRule>) -> Snapshot needs { Client } fails { ReadError } {
     let query = """
-query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:String){viewer{__typename login} repository(owner:$$owner,name:$$repo){pullRequest(number:$$number){url state isDraft mergeStateStatus reviewDecision headRefOid baseRefName headRefName headRef{target{oid}} headRepository{nameWithOwner} isInMergeQueue autoMergeRequest{enabledAt} mergeCommit{oid} potentialMergeCommit{oid parents(first:2){nodes{oid}} statusCheckRollup{contexts(first:100){@CONTEXTS}}} commits(last:1){nodes{commit{oid committedDate statusCheckRollup{contexts(first:100,after:$$checks){@CONTEXTS}}}}} reviewRequests(first:100){nodes{requestedReviewer{__typename ...on User{login} ...on Bot{login} ...on Team{slug} ...on Mannequin{login}}}} reviews(last:100){nodes{@AUTHORED state submittedAt url@BODY}} latestOpinionatedReviews(first:100){nodes{@AUTHORED state url commit{oid}}} comments(last:100){nodes{@AUTHORED publishedAt url@BODY}} reviewThreads(first:100,after:$$threads){pageInfo{hasNextPage endCursor} nodes{isResolved comments(last:50){nodes{@AUTHORED publishedAt url}}}}}}}
+query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:String){viewer{__typename login} repository(owner:$$owner,name:$$repo){pullRequest(number:$$number){url state isDraft mergeStateStatus reviewDecision headRefOid baseRefName headRefName headRef{target{oid}} headRepository{nameWithOwner} isInMergeQueue timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT,PULL_REQUEST_COMMIT,HEAD_REF_FORCE_PUSHED_EVENT]){nodes{__typename ...on RemovedFromMergeQueueEvent{reason}}} autoMergeRequest{enabledAt} mergeCommit{oid} potentialMergeCommit{oid parents(first:2){nodes{oid}} statusCheckRollup{contexts(first:100){@CONTEXTS}}} commits(last:1){nodes{commit{oid committedDate statusCheckRollup{contexts(first:100,after:$$checks){@CONTEXTS}}}}} reviewRequests(first:100){nodes{requestedReviewer{__typename ...on User{login} ...on Bot{login} ...on Team{slug} ...on Mannequin{login}}}} reviews(last:100){nodes{@AUTHORED state submittedAt url@BODY}} latestOpinionatedReviews(first:100){nodes{@AUTHORED state url commit{oid}}} comments(last:100){nodes{@AUTHORED publishedAt url@BODY}} reviewThreads(first:100,after:$$threads){pageInfo{hasNextPage endCursor} nodes{isResolved comments(last:50){nodes{@AUTHORED publishedAt url}}}}}}}
 """
     query = query.replace("@CONTEXTS", CONTEXTS).replace("@AUTHORED", AUTHORED).replace("@BODY", if rules.is_empty() { "" } else { " body" }).trim()
     let checks: Vec<Latest> = []
@@ -451,7 +471,7 @@ query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:Str
             if node.commit.oid != head { fail .Transient("the head moved while reading") }
             if node.commit.committed_date is .Some(at) { head_at = instant(at)? }
             if node.commit.status_check_rollup is .Some(rollup) {
-                add_contexts(mut checks, rollup.contexts.nodes, head, .None)
+                add_contexts(mut checks, rollup.contexts.nodes, head, .None)?
                 if rollup.contexts.page_info.end_cursor is .Some(cursor) { checks_after = cursor.clone() }
                 more = rollup.contexts.page_info.has_next_page
             }
@@ -474,7 +494,7 @@ query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:Str
                 if merge.parents is .Some(parents) { for o in parents.nodes { if o.oid == head { ours = true } } }
                 if ours && merge.status_check_rollup is .Some(rollup) {
                     let on_merge: Vec<Latest> = []
-                    add_contexts(mut on_merge, rollup.contexts.nodes, merge.oid, .None)
+                    add_contexts(mut on_merge, rollup.contexts.nodes, merge.oid, .None)?
                     for found in move on_merge {
                         found.check.sha = head.clone()
                         checks.push(found)
@@ -496,9 +516,15 @@ query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:Str
         }
         if !(life is .Open) { return snap }
         let link: Option<str> = .Some(p.url.clone())
-        snap.mergeable = p.merge_state_status == "CLEAN" || p.merge_state_status == "HAS_HOOKS" || p.merge_state_status == "UNSTABLE"
         snap.blockers = pull_blockers(p, head)
-        snap.urgent = unapproved(t, head)?
+        match unapproved(t, head)? {
+            .Some(held) => { snap.urgent = held }
+            .None => { snap.notes.push(reason("workflows_hidden", "the forge did not show whether a workflow waits for approval", link)) }
+        }
+        if p.merge_state_status == "DIRTY" { snap.urgent.push(reason("conflicts", "", link)) }
+        if p.timeline_items is .Some(items) {
+            for last in items.nodes { if last.kind == "RemovedFromMergeQueueEvent" { snap.blockers.push(reason("queue_removed", (last.reason.clone() ?? "").replace("_", " "), link)) } }
+        }
         if unresolved > 0 { snap.blockers.push(reason("unresolved_threads", "$unresolved", thread_url)) }
         if p.merge_state_status == "UNKNOWN" { snap.waits.push(reason("merge_state_computing", "", .None)) }
         for r in p.review_requests.nodes {
@@ -529,17 +555,29 @@ priv fn from_landing(r: GhRun) -> bool {
     }
 }
 
+/// Runs that say nothing about the commit, only about an issue or a clock.
+priv fn is_about_commit(r: GhRun) -> bool {
+    match r.event {
+        "pull_request" | "pull_request_target" | "pull_request_review" | "workflow_dispatch" | "repository_dispatch" => true
+        _ => from_landing(r)
+    }
+}
+
+/// Only a new push replaces an older one. Other events start one run for each cause.
+priv fn run_key(r: GhRun) -> str {
+    let key = "${r.workflow_id}\n${r.event}\n${r.head_branch.clone() ?? ""}"
+    match r.event { "workflow_run" | "deployment" | "deployment_status" | "release" | "repository_dispatch" => "$key\n${r.id}", _ => key }
+}
+
 pub fn github_commit(t: Target, sha: str, branch: Option<str>) -> Snapshot needs { Client } fails { ReadError } {
     let landed = branch.is_some()
     let found: Vec<Latest> = []
     for page in 1..=PAGE_LIMIT {
         let runs = client_get<GhRuns>("repos/${t.project}/actions/runs?head_sha=$sha&per_page=$PAGE_SIZE&page=$page")?
         for r in runs.workflow_runs {
-            if r.event == "schedule" { continue }
-            if landed && !from_landing(r) { continue }
+            if !(if landed { from_landing(r) } else { is_about_commit(r) }) || (r.conclusion.clone() ?? "") == "skipped" { continue }
             let check = Check { name: r.name.clone() ?? "workflow ${r.workflow_id}", sha: sha.clone(), state: github_state(r.status, r.conclusion), url: .Some(r.html_url.clone()) }
-            let key = "${r.workflow_id}\n${r.event}\n${r.head_branch.clone() ?? ""}"
-            keep_latest(mut found, Latest { key, id: r.id, check })
+            keep_newest(mut found, Latest { key: run_key(r), run: r.id, check })
         }
         if runs.workflow_runs.len() < PAGE_SIZE { break }
         if page == PAGE_LIMIT { fail .Fatal("the commit has more runs than git-ship reads") }
@@ -563,11 +601,11 @@ query($$owner:String!,$$repo:String!,$$sha:GitObjectID!,$$checks:String){viewer{
         if !after.is_empty() { vars.push("checks=$after") }
         let data = graphql(t, query, vars)?
         let .Some(repository) = data.repository else { fail .Denied("the repository is not visible") }
-        let .Some(commit) = repository.object else { fail .Denied("the commit is not visible") }
+        let .Some(commit) = repository.object else { fail .Unseen("the commit is not visible") }
         if commit.oid != sha { fail .Transient("the forge returned another commit") }
         let more = false
         if commit.status_check_rollup is .Some(rollup) {
-            add_contexts(mut found, rollup.contexts.nodes, sha, landed)
+            add_contexts(mut found, rollup.contexts.nodes, sha, landed)?
             if rollup.contexts.page_info.end_cursor is .Some(cursor) { after = cursor.clone() }
             more = rollup.contexts.page_info.has_next_page
         }
@@ -580,9 +618,16 @@ pub fn github_evidence(t: Target, sha: str) -> Option<Vec<Check>> needs { Client
     let found: Vec<Latest> = []
     match (try commit_contexts(t, sha, mut found, .None)) {
         .Ok(_) => .Some([f.check.clone() for f in found])
-        .Err(.Denied(_)) => .None
+        .Err(.Denied(_)) | .Err(.Unseen(_)) => .None
         .Err(e) => fail e
     }
+}
+
+/// Finds a queue from classic branch protection too, which the branch rules leave out.
+priv fn has_queue(t: Target, branch: str) -> bool needs { Client } fails { ReadError } {
+    let query = "query($$owner:String!,$$repo:String!,$$queue:String!){viewer{__typename login} repository(owner:$$owner,name:$$repo){mergeQueue(branch:$$queue){id}}}"
+    let data = graphql(t, query, ["queue=$branch"])?
+    if data.repository is .Some(r) { r.merge_queue.is_some() } else { false }
 }
 
 priv fn rule_barriers(active: Vec<GhRule>, mut out: Landing) {
@@ -591,7 +636,7 @@ priv fn rule_barriers(active: Vec<GhRule>, mut out: Landing) {
             "required_status_checks" | "deletion" | "non_fast_forward" | "creation" | "copilot_code_review" => {}
             "required_signatures" => { out.signed = true }
             "required_linear_history" => { out.linear = true }
-            "merge_queue" => { out.queue = true; out.retests = true }
+            "merge_queue" => {}
             "pull_request" => { out.barriers.push(reason("review_required", "changes need a pull request", .None)) }
             "update" => { out.barriers.push(reason("push_restricted", "", .None)) }
             other => { out.barriers.push(reason("rule_not_checked", other, .None)) }
@@ -622,7 +667,12 @@ pub fn github_landing(t: Target, branch: Option<str>) -> Landing needs { Client 
     let .Some(commit) = got.commit else { fail .Transient("the forge returned no commit for ${plain(name, 100)}") }
     if !is_sha(commit.sha) { fail .Transient("the forge returned an unusable base SHA") }
     let out = Landing { branch: name.clone(), tip: commit.sha.clone(), url: repo.html_url.clone(), archived: repo.archived }
-    if repo.permissions is .Some(p) { out.can_push = p.push }
+    if repo.permissions is .Some(p) { out.can_push = p.push; out.can_merge = p.push }
+    if has_queue(t, name)? {
+        out.queue = true
+        out.queue_only = true
+        out.retests = true
+    }
     if repo.parent is .Some(p) { out.parent = .Some(p.full_name.clone()) }
     let ruled = false
     match (try client_list<GhRule>("repos/${t.project}/rules/branches/${encoded(name)}")) {

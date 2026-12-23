@@ -20,6 +20,7 @@ Options
 Options for watch and status
   --since <cursor>   continue from an earlier report
   --head <sha>       the commit you just pushed; wait for the forge to show it
+  --own              wake for comments from your own account too
   --timeout <time>   stop waiting after this long (30m)
   --interval <time>  time between reads (30s)
   --settle <time>    how long finished checks must stay unchanged (1m)
@@ -69,6 +70,7 @@ pub fn parse_options(argv: Vec<str>, now: i64) -> Options fails { Usage } {
     let since: Option<str> = .None
     let head: Option<str> = .None
     let json = false
+    let own = false
     let timeout: u64 = if once { 120_000_000_000 } else { 1_800_000_000_000 }
     let interval: u64 = 30_000_000_000
     let patience = Patience {}
@@ -76,8 +78,8 @@ pub fn parse_options(argv: Vec<str>, now: i64) -> Options fails { Usage } {
     while i < argv.len() {
         let arg: str = argv[i].clone()
         i += 1
-        if arg == "--json" {
-            json = true
+        if arg == "--json" || arg == "--own" {
+            if arg == "--json" { json = true } else { own = true }
             continue
         }
         if !arg.starts_with("-") {
@@ -108,7 +110,7 @@ pub fn parse_options(argv: Vec<str>, now: i64) -> Options fails { Usage } {
     let memory: Option<Memory> = .None
     if since is .Some(cursor) { memory = .Some(parse_cursor(cursor, target, now)?) }
     if head.is_some() && target.subject is .Commit(_) { fail Usage { why: "--head needs a pull or merge request URL" } }
-    Options { request: Request { target, since: memory, head, once, timeout, interval, patience }, json }
+    Options { request: Request { target, since: memory, head, own, once, timeout, interval, patience }, json }
 }
 
 priv fn line(mut out: str, label: str, r: Reason) {
@@ -188,6 +190,7 @@ priv fn watch(q: Request, started: u64, w: std.sys.SignalWatcher) -> Report need
 
 priv fn make_plan(q: PlanRequest, w: std.sys.SignalWatcher) -> Plan needs { std.sys.Host } fails { Stopped } {
     let vars = std.sys.Env.vars()
+    let now = std.sys.Clock.wall().ns
     let deadline = std.sys.Clock.now() + PLAN_NS
     let env = git_env(vars)
     provide { Git.Cli(env, deadline, w) } {
@@ -204,8 +207,8 @@ priv fn make_plan(q: PlanRequest, w: std.sys.SignalWatcher) -> Plan needs { std.
         let rules: Vec<BotRule> = []
         provide { Client.Cli(caller, w) } {
             match kind {
-                .GitHub => provide { Forge.GitHub(t, rules) } { survey(c, d, kind, prefs, q.base)? }
-                .GitLab => provide { Forge.GitLab(t, rules) } { survey(c, d, kind, prefs, q.base)? }
+                .GitHub => provide { Forge.GitHub(t, rules) } { survey(c, d, kind, prefs, q.base, now)? }
+                .GitLab => provide { Forge.GitLab(t, rules) } { survey(c, d, kind, prefs, q.base, now)? }
             }
         }
     }

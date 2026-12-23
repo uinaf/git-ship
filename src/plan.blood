@@ -31,7 +31,10 @@ pub struct Landing {
     pub parent: Option<str> = .None
     pub archived: bool = false
     pub can_push: bool = false
+    pub can_merge: bool = false
     pub queue: bool = false
+    /// Every change must go through the queue.
+    pub queue_only: bool = false
     pub retests: bool = false
     pub signed: bool = false
     pub linear: bool = false
@@ -39,12 +42,15 @@ pub struct Landing {
     pub barriers: Vec<Reason> = []
 }
 
+const REUSE_NS: i64 = 604_800_000_000_000
+
 pub struct Earlier { sha: str, checks: Vec<Check> }
 
 pub struct Facts {
     pub head: str
     pub distance: Distance
     pub landing: Landing
+    pub now: i64 = 0
     pub evidence: Option<Vec<Check>> = .None
     pub earlier: Option<Earlier> = .None
     pub after: Vec<Check> = []
@@ -59,13 +65,6 @@ priv fn why(code: str, detail: str) -> Reason { reason(code, detail, .None) }
 priv fn counts(rule: Rule, c: Check, sha: str) -> bool {
     if !c.eligible || c.sha != sha || c.name != rule.name { return false }
     match rule.producer { .None => true, .Some(want) => match c.producer { .Some(got) => got == want, .None => false } }
-}
-
-priv fn combine(a: State, b: State) -> State {
-    if a is .Failed || b is .Failed { return .Failed }
-    if a is .Manual || b is .Manual { return .Manual }
-    if a is .Pending || b is .Pending { return .Pending }
-    .Passed
 }
 
 priv fn result(rule: Rule, checks: Vec<Check>, sha: str) -> Option<Check> {
@@ -88,7 +87,8 @@ priv fn step(rule: Rule, f: Facts) -> Step {
             .Manual => { out.action = .Fix; out.why = "waits for a manual action" }
             .Pending => { out.action = .Wait; out.why = "is running on this revision" }
             .Passed => {
-                if f.landing.retests { out.why = "passed on this revision, but the forge tests the merged result" } else {
+                let age = if c.at is .Some(at) { f.now - at } else { 0 }
+                if age > REUSE_NS { out.why = "passed more than seven days ago, so the forge may not count it" } else if f.landing.retests { out.why = "passed on this revision, but the forge tests the merged result" } else {
                     out.action = .Reuse
                     out.why = "passed on this revision"
                 }
@@ -97,7 +97,7 @@ priv fn step(rule: Rule, f: Facts) -> Step {
         return out
     }
     for c in checks {
-        if c.name == rule.name && c.sha == f.head { out.why = if c.eligible { "ran from another app" } else { "only a manual or scheduled run exists" } }
+        if c.name == rule.name && c.sha == f.head { out.why = if !c.eligible { "ran only for an event that does not count" } else if c.producer is .None { "passed as a status, and the forge does not say which app set it" } else { "ran from another app" } }
     }
     if f.earlier is .Some(old) {
         if result(rule, old.checks, old.sha) is .Some(c) {
@@ -175,8 +175,9 @@ pub fn routes(f: Facts, checks: Vec<Step>) -> Vec<Candidate> {
     }
     let queue = stops.clone()
     if !f.landing.queue { queue.push(why("no_queue", "")) }
+    if f.landing.queue && !f.landing.can_merge { queue.push(why("no_merge_access", "")) }
     let request = stops.clone()
-    if f.landing.queue { request.push(why("queue_required", "")) }
+    if f.landing.queue_only && f.landing.can_merge { request.push(why("queue_required", "")) }
 
     let out: Vec<Candidate> = []
     out.push(Candidate { route: .Direct, allowed: direct.is_empty(), reasons: direct })
