@@ -35,7 +35,7 @@ pub fn decide(m: Memory, snap: Snapshot) -> Verdict {
     let failed: Vec<Reason> = []
     let pending: Vec<Reason> = []
     for a in snap.activity {
-        if a.trusted && is_news(m, a, snap.viewer) { failed.push(reason("feedback", a.author, a.url)) }
+        if a.trusted && !a.quiet && is_news(m, a, snap.viewer) { failed.push(reason("feedback", a.author, a.url)) }
     }
     let news = failed.len()
 

@@ -129,6 +129,7 @@ pub fn describe(r: Report) -> str {
     for x in r.reasons { line(mut out, "  - ", x) }
     for x in r.unread { line(mut out, "  - ", x) }
     if r.earlier_feedback > 0 { out.push("  - ${r.earlier_feedback} earlier comments or reviews not listed\n") }
+    for x in r.leftovers { line(mut out, "left over  ", x) }
     if r.cursor is .Some(cursor) { out.push("resume    --since $cursor\n") }
     out
 }
@@ -172,10 +173,11 @@ priv fn make_plan(q: PlanRequest, w: std.sys.SignalWatcher) -> Plan needs { std.
         let kind = kind_of(d, q.forge, prefs, vars)?
         let t = Target { forge: kind, host: d.host.clone(), project: d.project.clone(), subject: .Commit(c.head.clone()) }
         let caller = Caller { program: kind.program(), host: d.host.clone(), env: child_env(vars, t), deadline }
+        let rules: Vec<BotRule> = []
         provide { Client.Cli(caller, w) } {
             match kind {
-                .GitHub => provide { Forge.GitHub(t) } { survey(c, d, kind, prefs, q.base)? }
-                .GitLab => provide { Forge.GitLab(t) } { survey(c, d, kind, prefs, q.base)? }
+                .GitHub => provide { Forge.GitHub(t, rules) } { survey(c, d, kind, prefs, q.base)? }
+                .GitLab => provide { Forge.GitLab(t, rules) } { survey(c, d, kind, prefs, q.base)? }
             }
         }
     }
@@ -217,11 +219,15 @@ priv fn go(argv: Vec<str>) -> u8 needs { std.sys.Host } fails { Usage, Stopped, 
     let t = q.target.clone()
     let started = std.sys.Clock.now()
     let caller = Caller { program: t.forge.program(), host: t.host.clone(), env: child_env(std.sys.Env.vars(), t), deadline: started + q.timeout }
+    let local = git_env(std.sys.Env.vars())
     let w = std.sys.Signals.open([.Int, .Term])?
     let result = provide { Client.Cli(caller, w) } {
-        match t.forge {
-            .GitHub => provide { Forge.GitHub(t) } { try wait(q, started, w) }
-            .GitLab => provide { Forge.GitLab(t) } { try wait(q, started, w) }
+        provide { Git.Cli(local, caller.deadline, w) } {
+            let rules = read_bot_rules()
+            match t.forge {
+                .GitHub => provide { Forge.GitHub(t, rules) } { try wait(q, started, w) }
+                .GitLab => provide { Forge.GitLab(t, rules) } { try wait(q, started, w) }
+            }
         }
     }
     w.close()?

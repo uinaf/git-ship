@@ -73,6 +73,9 @@ Take `cursor` from the last report. The next run reports only newer feedback.
 Failed checks and blockers are reported again until they are fixed. The first
 watch treats existing comments as read and counts them in `earlier_feedback`.
 
+After a merge, `leftovers` lists the branch and worktrees the change left behind.
+Remove only the ones this task created.
+
 ## Read feedback safely
 
 - `reasons` links to feedback from people with write access and from bots. On

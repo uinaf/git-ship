@@ -88,7 +88,7 @@ pub fn read_checkout() -> Checkout needs { Git } fails { Stopped } {
     }
 }
 
-priv fn index(text: str, part: str) -> Option<u64> {
+pub fn index(text: str, part: str) -> Option<u64> {
     match (try text.find(part)) { .Ok(at) => .Some(at), .Err(_) => .None }
 }
 
@@ -222,6 +222,33 @@ pub fn read_prefs(host: str, project: str) -> Prefs needs { Git } fails { Stoppe
             "ship.forge" => { out.forge = .Some(value) }
             _ => {}
         }
+    }
+    out
+}
+
+pub fn read_bot_rules() -> Vec<BotRule> needs { Git } {
+    parse_bot_rules(Git.ask(["config", "--get-regexp", "^ship[.]bot[.]"]) ?? "")
+}
+
+/// What a merged change left behind here and on the forge. Nothing is deleted.
+pub fn leftovers(t: Target, change: Snapshot) -> Vec<Reason> needs { Git } fails { Stopped } {
+    let out: Vec<Reason> = []
+    let .Some(source) = change.source else { return out }
+    if source.name == change.base { return out }
+    if source.kept { out.push(reason("remote_branch", source.name, .None)) }
+    let ours = false
+    for name in (git_maybe(["remote"])? ?? "").lines() {
+        let url = git_maybe(["remote", "get-url", name.clone()])? ?? ""
+        if parse_remote(url) is .Some(p) { if p.host == t.host && p.project.ascii_lower_str() == t.project.ascii_lower_str() { ours = true } }
+    }
+    if !ours { return out }
+    let branch = "refs/heads/${source.name}"
+    if (git_maybe(["rev-parse", "--verify", "--quiet", branch.clone()])? ?? "") != change.head { return out }
+    out.push(reason("local_branch", source.name, .None))
+    let path = ""
+    for line in (git_maybe(["worktree", "list", "--porcelain"])? ?? "").lines() {
+        if line.starts_with("worktree ") { path = line[9..line.len()].clone() }
+        if line == "branch $branch" { out.push(reason("worktree", path, .None)) }
     }
     out
 }

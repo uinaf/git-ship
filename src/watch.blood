@@ -33,6 +33,7 @@ pub struct Report {
     pub reasons: Vec<Reason> = []
     pub unread: Vec<Reason> = []
     pub earlier_feedback: u64 = 0
+    pub leftovers: Vec<Reason> = []
     pub cursor: Option<str> = .None
 }
 
@@ -260,7 +261,7 @@ priv fn interrupted(wake: u64, w: std.sys.SignalWatcher) -> bool needs { std.sys
 }
 
 pub fn wait(q: Request, started: u64, w: std.sys.SignalWatcher) -> Report
-    needs { Forge, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
+    needs { Forge, Git, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
     fails { Stopped }
 {
     let s = begin(q, started)
@@ -271,7 +272,12 @@ pub fn wait(q: Request, started: u64, w: std.sys.SignalWatcher) -> Report
             .Err(e) => after_failure(mut s, e, pause)?
         }
         match next {
-            .Done => return s.last
+            .Done => {
+                if s.merged is .Some(change) {
+                    if exit_code(s.last.outcome) == 0 { s.last.leftovers = leftovers(q.target, change)? }
+                }
+                return s.last
+            }
             .ReadAgain => {}
             .Pause(time) => {
                 let wake = std.num.min(s.deadline, std.sys.Clock.now() + time)

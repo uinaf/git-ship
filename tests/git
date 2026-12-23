@@ -3,10 +3,11 @@ import os, shutil, sys
 argv, words = sys.argv[1:], sys.argv[1:]
 while words[:1] == ["-c"]:
     words = words[2:]
-reads = {"rev-parse", "remote", "symbolic-ref", "status", "config", "cat-file", "merge-base", "rev-list", "log"}
+reads = {"rev-parse", "remote", "symbolic-ref", "status", "config", "cat-file", "merge-base", "rev-list", "log", "worktree"}
 bad = not words or words[0] not in reads
 bad |= words[:1] == ["remote"] and words[1:2] not in ([], ["get-url"])
-bad |= words[:1] == ["config"] and words[1:2] not in (["--get"], ["--get-urlmatch"])
+bad |= words[:1] == ["config"] and words[1:2] not in (["--get"], ["--get-urlmatch"], ["--get-regexp"])
+bad |= words[:1] == ["worktree"] and words[1:2] != ["list"]
 bad |= words[:1] == ["symbolic-ref"] and words[1:] != ["--quiet", "--short", "HEAD"]
 if bad:
     with open(os.environ["LAB_DIR"] + "/refused", "a") as f:

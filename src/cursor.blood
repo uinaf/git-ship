@@ -51,9 +51,9 @@ pub fn parse_cursor(text: str, t: Target) -> Memory fails { Usage } {
 
 pub fn advance(m: Memory, snap: Snapshot) -> Memory {
     let mark = m.mark
-    for a in snap.activity { if a.at > mark { mark = a.at } }
+    for a in snap.activity { if !a.quiet && a.at > mark { mark = a.at } }
     let seen: Vec<str> = []
-    for a in snap.activity { if a.at + OVERLAP_NS >= mark { seen.push(a.id.clone()) } }
+    for a in snap.activity { if !a.quiet && a.at + OVERLAP_NS >= mark { seen.push(a.id.clone()) } }
     for id in m.seen { if m.mark + OVERLAP_NS >= mark && !seen.contains(id) { seen.push(id.clone()) } }
     Memory { viewer: snap.viewer.clone(), head: snap.head.clone(), mark, seen }
 }
