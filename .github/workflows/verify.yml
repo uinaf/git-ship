@@ -1,8 +1,6 @@
 name: Verify
 
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_call:
   workflow_dispatch:
@@ -69,6 +67,10 @@ jobs:
           python3 -I tests/lab.py dist/git-ship --clients
 
   mutants:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1/3, 2/3, 3/3]
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
@@ -82,7 +84,7 @@ jobs:
       - name: Fetch pinned packages
         run: tests/lock.sh
       - name: Check that the tests catch known bugs
-        run: python3 -I tests/mutants.py
+        run: python3 -I tests/mutants.py ${{ matrix.part }}
 
   scan:
     runs-on: ubuntu-26.04

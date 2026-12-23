@@ -1,5 +1,5 @@
-"""Break git-ship on purpose and require the tests to notice: tests/mutants.py"""
-import concurrent.futures, os, shutil, subprocess, sys, tempfile, threading
+"""Break git-ship on purpose and require the tests to notice: tests/mutants.py [part/parts]"""
+import concurrent.futures, os, shutil, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MUTANTS = [
@@ -90,7 +90,6 @@ MUTANTS = [
     ("let the checkout choose the forge", "settings.blood", "if out.forge.is_none() { if nearest", "if true { if nearest", "plan_knows_a_merged_request"),
     ("replace a skill its user edited", "install.blood", "if state != .Absent && state != .Outdated { return state }", "", "skill_installs_without_overwriting"),
 ]
-lab = threading.Lock()
 
 
 def survives(mutant):
@@ -107,11 +106,10 @@ def survives(mutant):
             return f"found {text.count(old)} matches in {file}"
         if old:
             open(path, "w").write(text.replace(old, new))
-        built = subprocess.run(["blood", "build", "-o", "git-ship"], cwd=d, capture_output=True, text=True)
+        built = subprocess.run(["blood", "build", "--dev", "--opt", "0", "-o", "git-ship"], cwd=d, capture_output=True, text=True)
         if built.returncode:
             return f"does not build\n{built.stdout}{built.stderr}"
-        with lab:
-            got = subprocess.run([sys.executable, "-I", "tests/lab.py", "git-ship", *want.split()], cwd=d, capture_output=True, text=True)
+        got = subprocess.run([sys.executable, "-I", "tests/lab.py", "git-ship", *want.split()], cwd=d, capture_output=True, text=True)
         if not old:
             return got.stdout + got.stderr if got.returncode else None
         return None if f"FAIL {want}" in got.stdout else "alive"
@@ -119,13 +117,17 @@ def survives(mutant):
         shutil.rmtree(d)
 
 
+part, parts = map(int, (sys.argv[1] if len(sys.argv) > 1 else "1/1").split("/"))
+if not 1 <= part <= parts:
+    sys.exit("want a part from 1 to the number of parts")
+MUTANTS = MUTANTS[part - 1::parts]
 cases = sorted({m[4] for m in MUTANTS})
 broken = survives(("nothing", "main.blood", "", "", " ".join(cases)))
 if broken:
     sys.exit(f"the tests fail without any bug, so they can't prove anything\n{broken}")
 print(f"passed  {len(cases)} cases without a bug", flush=True)
 bad = 0
-with concurrent.futures.ThreadPoolExecutor(4) as pool:
+with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
     for mutant, why in zip(MUTANTS, pool.map(survives, MUTANTS)):
         print("caught " if why is None else "ALIVE  ", mutant[0], why or "", flush=True)
         bad += why is not None
