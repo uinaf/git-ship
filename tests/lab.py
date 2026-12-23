@@ -867,7 +867,8 @@ def resume_waits_for_news():
     again = GH.run([open_()], "--since", first.cursor, "--timeout", "700ms").expect(3, "timeout", ["review_required"])
     assert "nothing new since the last report" in again.err
     GH.run([open_()], "--since", again.cursor, "--timeout", "700ms").expect(3, "timeout", ["review_required"])
-    GH.run([open_(), open_(), ready], "--since", first.cursor).expect(0, "ready", [])
+    calm = GH.run([open_(), open_(), ready], "--since", first.cursor).expect(0, "ready", [])
+    GH.run([open_()], "--since", calm.cursor).expect(1, "attention", ["review_required"])
     GH.run([open_(), open_(comments={"nodes": [post("c1")]})], "--since", first.cursor).expect(1, "attention", ["feedback", "review_required"])
     GH.run([open_(), open_(isDraft=True)], "--since", first.cursor).expect(1, "attention", ["draft", "review_required"])
     GH.run([open_()], "--since", first.cursor, cmd="status", fast=False).expect(1, "attention", ["review_required"])
@@ -965,7 +966,7 @@ def gh_hidden_reviewer():
 @case
 def gl_skipped_pipeline_is_not_a_pass():
     GL.run([gl(pipe("skipped"), [job(status="skipped")])]).expect(0, "ready", ["pipeline_skipped", "no_checks_observed"])
-    GL.run([gl(pipe("skipped"), [], "ci_must_pass")]).expect(1, "attention", ["merge_blocked", "pipeline_skipped", "no_checks_observed"])
+    GL.run([gl(pipe("skipped"), [], "ci_must_pass")]).expect(1, "attention", ["rules_unmet", "pipeline_skipped", "no_checks_observed"])
     q = f"{P}/pipelines?sha={M}&ref=main"
     GL.run([gl(state="merged", merge_commit_sha=M, **{f"{P}/repository/commits/{M}": {"id": M}, q: [pipe("skipped", 80, M, "push", "main")]})]).expect(0, "no_runs_observed")
 

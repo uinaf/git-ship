@@ -8,7 +8,7 @@ MUTANTS = [
     ("ignore the expected head", "watch.blood", ".Some(want) => snap.life is .Open && snap.head != want", ".Some(_) => false", "gh_expected_head"),
     ("accept any app", "decide.blood", "=> want == got", "=> want == got || true", "gh_wrong_app_does_not_count"),
     ("trust hidden rules", "decide.blood", "if snap.required is .None { blockers", "if false { blockers", "gh_hidden_rules_are_unknown"),
-    ("swallow feedback on push", "watch.blood", ".Some(encode_cursor(s.q.target, Memory { head: snap.head.clone(), told: [], ..m.clone() }))", ".Some(quiet)", "gh_push_does_not_swallow_feedback"),
+    ("swallow feedback on push", "watch.blood", ".Some(encode_cursor(s.q.target, Memory { head: snap.head.clone(), told: [], ..m.clone() }))", ".Some(encode_cursor(s.q.target, next))", "gh_push_does_not_swallow_feedback"),
     ("wake for strangers", "decide.blood", "else { a.trusted })]", "else { true })]", "gh_outsider_never_wakes"),
     ("skip settling", "decide.blood", "quiet < p.settle || ", "", "gh_ready"),
     ("leave the process group", "process.blood", "{ stdin: .Null,", "{ stdin: .Null, own_group: false,", "gh_interrupt_keeps_cursor"),
