@@ -34,7 +34,7 @@ jobs:
           tests/blood.sh "$RUNNER_TEMP/blood"
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - name: Fetch pinned packages
-        run: blood pkg fetch
+        run: tests/lock.sh
       - name: Check
         run: blood check && blood lint && blood test
       - name: Build
@@ -57,7 +57,7 @@ jobs:
           tests/blood.sh "$RUNNER_TEMP/blood"
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - name: Fetch pinned packages
-        run: blood pkg fetch
+        run: tests/lock.sh
       - name: Build
         run: BLOOD_CPU=generic blood build -o dist/git-ship
       - name: Install glab
@@ -82,7 +82,7 @@ jobs:
           tests/blood.sh "$RUNNER_TEMP/blood"
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - name: Fetch pinned packages
-        run: blood pkg fetch
+        run: tests/lock.sh
       - name: Check that the tests catch known bugs
         run: python3 -I tests/mutants.py
 
