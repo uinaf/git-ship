@@ -67,7 +67,8 @@ class Forge(http.server.BaseHTTPRequestHandler):
         self.lab["calls"].append(key)
         if isinstance(r, dict) and "_exit" in r:
             code = re.search(r"HTTP (\d+)", r.get("_err", ""))
-            return self.answer(int(code[1]) if code else 500, {"message": "refused by the lab"})
+            said = re.sub(r"^(gh|glab): | \(HTTP \d+\)$", "", r.get("_err", "").strip())
+            return self.answer(int(code[1]) if code else 500, {"message": said or "refused by the lab"})
         at = re.search(r"([?&])page=(\d+)$", key)
         base, n = (key[:at.start()], int(at[2])) if at else (key, 1)
         after = f"{base}{'&' if '?' in base else '?'}page={n + 1}"
