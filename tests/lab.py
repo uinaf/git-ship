@@ -1,15 +1,17 @@
-"""Drive an installed git-ship: tests/lab.py <binary> [--clients] [case...]
+"""Drive an installed git-ship: tests/lab.py <binary> [--clients] [--slow] [case...]
 
 By default gh and glab are fakes that accept only the exact reads in each case.
 With --clients the real gh and glab talk to a TLS server on loopback port 443 instead.
 This needs Linux and permission to bind that port.
+Use --slow on a machine that takes long to start a process.
 """
 import base64, http.server, json, os, re, shutil, signal, ssl, subprocess, sys, tempfile, threading, time, urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.abspath(sys.argv[1])
 CLIENTS = "--clients" in sys.argv
-PICKED = [a for a in sys.argv[2:] if a != "--clients"]
+SLOW = CLIENTS or "--slow" in sys.argv
+PICKED = [a for a in sys.argv[2:] if not a.startswith("--")]
 A, B, C, M = "a1" * 20, "b2" * 20, "c3" * 20, "d4" * 20
 T0 = "2026-01-02T03:04:05Z"
 FAST = ["--interval", "30ms", "--settle", "90ms", "--appear", "150ms", "--bot-wait", "250ms", "--timeout", "8s"]
@@ -105,10 +107,11 @@ class Lab:
         self.tool, self.host, self.url, self.ticks = tool, host, url, ticks
 
     def run(self, steps, *args, cmd="watch", env=None, sig=None, url=None, js=True, fast=True, path=True, repo=None, at=None, known=None):
+        if SLOW:
+            args = tuple(f"{int(a[:-2]) * 8}ms" if b == "--timeout" and a.endswith("ms") else a for b, a in zip(("",) + args, args))
         if CLIENTS:
             host = {"GH_HOST": HOST, "GH_ENTERPRISE_TOKEN": "s3cret", "GITLAB_HOST": HOST, "GITLAB_TOKEN": "s3cret", "SSL_CERT_FILE": CERT}
             env, path = {**host, **(env or {})}, False
-            args = [f"{int(a[:-2]) * 8}ms" if b == "--timeout" and a.endswith("ms") else a for b, a in zip(("",) + args, args)]
             url = (url or self.url).replace(self.host, HOST)
             Forge.lab = {"steps": steps, "ticks": self.ticks, "state": {"n": 0}, "calls": [], "refused": []}
         d = tempfile.mkdtemp(prefix="git-ship-lab-")
@@ -521,6 +524,16 @@ def custom_command():
         lab.run(good, at=r, known=[]).expect(2)
         r.mine("ship.https://git.corp.example.command", "gh")
         lab.run(good, at=r, known=[]).expect(0, "ready")
+    with Repo("https://git.corp.example/acme/tool.git") as r:
+        GHP.host = "git.corp.example"
+        try:
+            r.mine("ship.https://git.corp.example.command", "env GH_CONFIG_DIR=/work gh")
+            r.plan(ghp(r), known=[]).expect(0, "direct")
+            r.mine("ship.https://git.corp.example.command", "/opt/work-forge")
+            got = r.plan(ghp(r), known=[]).r
+            assert got.code == 2 and ".forge to github or gitlab" in got.err, got.err
+        finally:
+            GHP.host = "github.com"
     with Repo() as r:
         r.git("config", "ship.https://github.com/acme.command", f"touch {r.path}/ran")
         assert all("GH_CONFIG_DIR" not in e for e in r.plan(ghp(r)).expect(0, "direct").r.env)

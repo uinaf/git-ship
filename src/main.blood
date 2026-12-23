@@ -160,13 +160,13 @@ pub fn parse_plan(argv: Vec<str>) -> PlanOptions fails { Usage } {
     out
 }
 
-priv fn choose_kind(host: str, asked: Option<ForgeKind>, prefs: Prefs, vars: Vec<(str, str)>, deadline: u64, w: std.sys.SignalWatcher) -> ForgeKind
+priv fn choose_kind(d: Destination, asked: Option<ForgeKind>, prefs: Prefs, settings: Vec<Setting>, vars: Vec<(str, str)>, deadline: u64, w: std.sys.SignalWatcher) -> ForgeKind
     needs { std.sys.Host }
     fails { Stopped }
 {
     if asked is .Some(kind) { return kind }
     if prefs.forge is .Some(name) { return parse_kind(name) catch { _ => fail Stopped { why: "git config ship.forge must be github or gitlab" } } }
-    find_kind(host, vars, deadline, w)?
+    find_kind(d.host, d.project, settings, vars, deadline, w)?
 }
 
 priv fn watch(q: Request, started: u64, w: std.sys.SignalWatcher) -> Report needs { std.sys.Host } fails { Stopped } {
@@ -198,7 +198,7 @@ priv fn make_plan(q: PlanRequest, w: std.sys.SignalWatcher) -> Plan needs { std.
         }
         let settings = read_settings()?
         let prefs = prefs_for(settings, d.host, d.project)?
-        let kind = choose_kind(d.host, q.forge, prefs, vars, deadline, w)?
+        let kind = choose_kind(d, q.forge, prefs, settings, vars, deadline, w)?
         let t = Target { forge: kind, host: d.host.clone(), project: d.project.clone(), subject: .Commit(c.head.clone()) }
         let caller = open_client(kind, d.host, d.project, settings, vars, deadline, w)?
         let rules: Vec<BotRule> = []
