@@ -4,7 +4,7 @@ By default gh and glab are fakes that accept only the exact reads in each case.
 With --clients the real gh and glab talk to a TLS server on loopback port 443 instead.
 This needs Linux and permission to bind that port.
 """
-import hashlib, base64, http.server, json, os, re, shutil, signal, ssl, subprocess, sys, tempfile, threading, time, urllib.parse
+import hashlib, base64, concurrent.futures, http.server, json, os, re, shutil, signal, ssl, subprocess, sys, tempfile, threading, time, urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.abspath(sys.argv[1])
@@ -41,7 +41,13 @@ def route(steps, ticks, state, key):
 
 class Forge(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    lab = {}
+    labs, strays = {}, []
+
+    @property
+    def lab(self):
+        sent = (self.headers.get("Authorization") or "") + " " + (self.headers.get("PRIVATE-TOKEN") or "")
+        token = re.search(r"s3cret-\w+", sent)
+        return self.labs.get(token[0]) if token else None
 
     def log_message(self, *a):
         pass
@@ -57,7 +63,7 @@ class Forge(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def refuse(self, why):
-        self.lab["refused"].append(f"{self.command} {self.path}: {why}")
+        (self.lab["refused"] if self.lab else self.strays).append(f"{self.command} {self.path}: {why}")
         self.answer(500, {"message": why})
 
     def reply(self, key):
@@ -76,7 +82,7 @@ class Forge(http.server.BaseHTTPRequestHandler):
         self.answer(200, r, f'<https://localhost/{urllib.parse.quote(after)}>; rel="next"' if more else None)
 
     def do_GET(self):
-        if "s3cret" not in (self.headers.get("Authorization") or "") + (self.headers.get("PRIVATE-TOKEN") or ""):
+        if not self.lab:
             return self.refuse("no credentials")
         for prefix in ("/api/v3/", "/api/v4/"):
             if self.path.startswith(prefix):
@@ -87,6 +93,8 @@ class Forge(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if not self.lab:
+            return self.refuse("no credentials")
         if self.path != "/api/graphql" or not body["query"].startswith("query("):
             return self.refuse("not a query")
         v = body["variables"]
@@ -115,21 +123,23 @@ class Lab:
         self.tool, self.host, self.url, self.ticks = tool, host, url, ticks
 
     def run(self, steps, *args, patient=True, **kw):
-        """A timeout in ms counts only if git-ship read every step and came back for more. A slow machine gets a longer one."""
+        """A timeout in ms counts only if git-ship read every step, came back for more and settled. A slow machine gets a longer one."""
         short = any(b == "--timeout" and a.endswith("ms") for b, a in zip(args, args[1:]))
         for scale in (1, 4, 16, 64) if patient and short else (1,):
             longer = tuple(f"{int(a[:-2]) * scale}ms" if b == "--timeout" and a.endswith("ms") else a for b, a in zip(("",) + args, args))
             r = self.once(steps, *longer, **kw)
-            if r.code != 3 or sum(c in self.ticks for c in r.calls) > len(steps):
+            settling = r.json and any(x["code"] == "settling" for x in r.json["reasons"])
+            if r.code != 3 or sum(c in self.ticks for c in r.calls) > len(steps) and not settling:
                 break
         return r
 
     def once(self, steps, *args, cmd="watch", env=None, sig=None, url=None, js=True, fast=True, path=True, repo=None, at=None, known=None):
         if CLIENTS:
-            host = {"GH_HOST": HOST, "GH_ENTERPRISE_TOKEN": "s3cret", "GITLAB_HOST": HOST, "GITLAB_TOKEN": "s3cret", "SSL_CERT_FILE": CERT}
+            token = "s3cret-" + os.urandom(8).hex()
+            host = {"GH_HOST": HOST, "GH_ENTERPRISE_TOKEN": token, "GITLAB_HOST": HOST, "GITLAB_TOKEN": token, "SSL_CERT_FILE": CERT}
             env, path = {**host, **(env or {})}, False
             url = (url or self.url).replace(self.host, HOST)
-            Forge.lab = {"steps": steps, "ticks": self.ticks, "state": {"n": 0}, "calls": [], "refused": []}
+            mine = Forge.labs[token] = {"steps": steps, "ticks": self.ticks, "state": {"n": 0}, "calls": [], "refused": []}
         d = tempfile.mkdtemp(prefix="git-ship-lab-")
         try:
             os.mkdir(d + "/bin")
@@ -164,7 +174,7 @@ class Lab:
             read = lambda n: open(f"{d}/{n}").read().splitlines() if os.path.exists(f"{d}/{n}") else []
             r.calls, r.refused = read("calls"), read("refused")
             if CLIENTS:
-                r.calls, r.refused = Forge.lab["calls"], Forge.lab["refused"]
+                r.calls, r.refused = mine["calls"], mine["refused"]
             r.env = [json.loads(x) for x in read("env")]
             end = time.monotonic() + 5
             while (alive := [x for x in map(int, read("pids")) if not dead(x)]) and time.monotonic() < end:
@@ -630,21 +640,18 @@ def custom_command():
         r.mine("ship.https://git.corp.example.command", "gh")
         lab.run(good, at=r, known=[]).expect(0, "ready")
     with Repo("https://git.corp.example/acme/tool.git") as r:
-        GHP.host = "git.corp.example"
-        try:
-            r.mine("ship.https://git.corp.example.command", "env GH_CONFIG_DIR=/work gh")
-            r.plan(ghp(r), known=[]).expect(0, "direct")
-            r.mine("ship.https://git.corp.example.command", "env GH_CONFIG_DIR=/me/glab gh")
-            assert all(e["GH_CONFIG_DIR"] == "/me/glab" for e in r.plan(ghp(r), known=[]).expect(0, "direct").r.env)
-            wrapper = r.path + "/.git/gh-work"
-            open(wrapper, "w").write('#!/bin/sh\nexec gh "$@"\n')
-            os.chmod(wrapper, 0o755)
-            r.mine("ship.https://git.corp.example.command", wrapper)
-            r.plan(ghp(r), known=[], env={"GH_HOST": "git.corp.example"}).expect(0, "direct")
-            got = r.plan(ghp(r), known=[]).r
-            assert got.code == 2 and ".forge to github or gitlab" in got.err, got.err
-        finally:
-            GHP.host = "github.com"
+        corp = "git.corp.example"
+        r.mine("ship.https://git.corp.example.command", "env GH_CONFIG_DIR=/work gh")
+        r.plan(ghp(r), host=corp, known=[]).expect(0, "direct")
+        r.mine("ship.https://git.corp.example.command", "env GH_CONFIG_DIR=/me/glab gh")
+        assert all(e["GH_CONFIG_DIR"] == "/me/glab" for e in r.plan(ghp(r), host=corp, known=[]).expect(0, "direct").r.env)
+        wrapper = r.path + "/.git/gh-work"
+        open(wrapper, "w").write('#!/bin/sh\nexec gh "$@"\n')
+        os.chmod(wrapper, 0o755)
+        r.mine("ship.https://git.corp.example.command", wrapper)
+        r.plan(ghp(r), host=corp, known=[], env={"GH_HOST": "git.corp.example"}).expect(0, "direct")
+        got = r.plan(ghp(r), host=corp, known=[]).r
+        assert got.code == 2 and ".forge to github or gitlab" in got.err, got.err
     with Repo() as r:
         r.git("config", "ship.https://github.com/acme.command", f"touch {r.path}/ran")
         assert all("GH_CONFIG_DIR" not in e for e in r.plan(ghp(r)).expect(0, "direct").r.env)
@@ -1302,10 +1309,12 @@ class Repo:
                 out[f"{root}/{f}"] = open(f"{root}/{f}", "rb").read()
         return out
 
-    def plan(self, step, *args, **kw):
+    def plan(self, step, *args, host=None, **kw):
         if CLIENTS:
             args = (*args, "--forge", "gitlab" if any(k.startswith("projects/") for k in step) else "github")
         lab = GLP if any(k.startswith("projects/") for k in step) else GHP
+        if host:
+            lab = Lab(lab.tool, host, lab.url, lab.ticks)
         return Planned(lab.run([step], *args, repo=self, **kw))
 
 
@@ -1640,11 +1649,7 @@ def plan_usage_and_errors():
         assert got.code == 2 and "neither gh nor glab" in got.err
     for key in ("GITLAB_URI", "GITLAB_HOST"):
         with Repo("https://git.corp.example/group/sub/tool.git") as r:
-            GLP.host = "git.corp.example"
-            try:
-                r.plan(glp(r), env={key: "https://git.corp.example"}).expect(0, "direct")
-            finally:
-                GLP.host = "gitlab.com"
+            r.plan(glp(r), host="git.corp.example", env={key: "https://git.corp.example"}).expect(0, "direct")
 
 
 def glp(repo, *pipes, tip=None, protected=None, level=40, can_push=True, known=True, **project):
@@ -1867,17 +1872,23 @@ if not os.access(BIN, os.X_OK):
     sys.exit(f"no executable at {BIN}")
 if CLIENTS:
     HOST, CERT = serve()
-bad, ran = [], 0
-for f in CASES:
-    if (PICKED and f.__name__ not in PICKED) or (CLIENTS and f.__name__ in FAKES_ONLY):
-        continue
-    ran += 1
+
+
+def attempt(f):
     try:
         f()
-        print("ok  ", f.__name__, flush=True)
     except Exception as e:
-        bad.append(f.__name__)
         at = e.__traceback__.tb_next
-        print("FAIL", f.__name__, f"line {at.tb_lineno if at else 0}:", str(e)[:700], flush=True)
-print(f"{ran - len(bad)} passed, {len(bad)} failed")
-sys.exit(bool(bad) or not ran)
+        return f"line {at.tb_lineno if at else 0}: {str(e)[:700]}"
+
+
+todo = [f for f in CASES if (not PICKED or f.__name__ in PICKED) and not (CLIENTS and f.__name__ in FAKES_ONLY)]
+bad = 0
+with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
+    for f, why in zip(todo, pool.map(attempt, todo)):
+        print("FAIL" if why else "ok  ", f.__name__, why or "", flush=True)
+        bad += bool(why)
+print(f"{len(todo) - bad} passed, {bad} failed")
+if Forge.strays:
+    print("FAIL requests without a known token:", Forge.strays[:5])
+sys.exit(bool(bad or Forge.strays) or not todo)
