@@ -52,7 +52,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-26
+          - os: ${{ vars.CI_RUNNER_MACOS || 'zci-macos' }}
             platform: macos-arm64
           - os: ubuntu-24.04
             platform: linux-x86_64
@@ -177,7 +177,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, ubuntu-24.04]
+        os: ["${{ vars.CI_RUNNER_MACOS || 'zci-macos' }}", ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     permissions:
@@ -297,7 +297,7 @@ jobs:
   formula:
     needs: [plan, check]
     if: ${{ !cancelled() && needs.check.outputs.published == 'true' }}
-    runs-on: macos-26
+    runs-on: ${{ vars.CI_RUNNER_MACOS || 'zci-macos' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -382,7 +382,7 @@ jobs:
   installed:
     needs: [plan, tap]
     if: ${{ !cancelled() && needs.tap.result == 'success' }}
-    runs-on: macos-26
+    runs-on: ${{ vars.CI_RUNNER_MACOS || 'zci-macos' }}
     timeout-minutes: 15
     permissions: {}
     env:
