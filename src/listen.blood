@@ -1,0 +1,105 @@
+namespace gitship
+
+const LISTEN_SLICE_NS: u64 = 200_000_000
+const EVENT_TYPES: str = "com.github.pull_request.review.submitted.v1,com.github.pull_request.comment.created.v1,com.github.pull_request.state.changed.v1,com.github.pull_request.head.changed.v1,com.github.pull_request.merge_conflict.v1,com.github.pull_request.check_suite.status.changed.v1"
+
+/// GitHub's event stream for one pull request, read through `gh event listen`. An event only says when to read.
+pub struct Ear {
+    /// The gh process, if one runs.
+    child: Vec<std.sys.IoChild> = []
+    tried: bool = false
+    /// Whether the stream is attached. Without it, nothing may be assumed from silence.
+    pub open: bool = false
+    /// The start of a line that gh has not finished.
+    said: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum Sound { Silence, News, Interrupted }
+
+/// Starts to listen, once. An older gh, or an account without the preview, just ends the child.
+pub fn Ear.start(mut ear: Ear, c: Caller, url: str) needs { std.sys.Process, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if ear.tried || now >= c.deadline { return }
+    ear.tried = true
+    let command = std.sys.command(c.command[0])
+    let args = [a.clone() for a in c.command[1..c.command.len()]]
+    for a in ["event", "listen", "--resource", url.clone(), "--event", EVENT_TYPES, "--follow", "--timeout", "${(c.deadline - now) / 1_000_000_000 + 1}s"] { args.push(a.clone()) }
+    command.args = args
+    command.env = .Some(c.env.clone())
+    let options = std.sys.SpawnOptions { stdin: .Null, ..std.sys.SpawnOptions.piped() }
+    match (try std.sys.spawn_io(command, options)) {
+        .Ok(child) => { ear.child.push(child) }
+        .Err(_) => {}
+    }
+}
+
+/// Stops listening for good.
+pub fn Ear.stop(mut ear: Ear) needs { std.sys.Process } {
+    ear.open = false
+    let last = try ear.child.pop()
+    match move last {
+        .Ok(child) => { child.abort() }
+        .Err(_) => {}
+    }
+}
+
+pub fn Ear.close(move ear: Ear) needs { std.sys.Process } {
+    let Ear { child, tried: _, open: _, said: _ } = move ear
+    for c in move child { c.abort() }
+}
+
+/// Waits for an event until `wake`. If the stream breaks, silence says nothing, so it waits at most `usual` more.
+pub fn Ear.hear(mut ear: Ear, wake: u64, usual: u64, w: std.sys.SignalWatcher) -> Sound needs { std.sys.Process, std.sys.Clock, std.sys.Signals } {
+    let until = wake
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    loop {
+        if cancelled(w) { return .Interrupted }
+        let now = std.sys.Clock.now()
+        if now >= until { return .Silence }
+        let slice = std.num.min(until - now, LISTEN_SLICE_NS)
+        let gone = false
+        if ear.child.is_empty() {
+            match (try std.sys.Signals.wait(w, .Some(until - now))) {
+                .Ok(got) => { if got.is_some() { return .Interrupted } }
+                .Err(_) => return .Interrupted
+            }
+            continue
+        }
+        match (try ear.child[0].read_stdout_within(mut out, slice)) {
+            .Ok(n) => { gone = n == 0 }
+            .Err(e) => { gone = !(e.kind is .TimedOut) }
+        }
+        let _ = try ear.child[0].read_stderr_within(mut err, 0)
+        let was = ear.open
+        let attached = ear.note(std.text.from_utf8_lossy(err.view_of()))
+        err.clear()
+        if gone {
+            ear.stop()
+            if was { return .News }
+            continue
+        }
+        if attached || !out.is_empty() { return .News }
+        if was && !ear.open { until = std.num.min(until, std.sys.Clock.now() + usual) }
+    }
+}
+
+/// Follows what gh says about the stream, and tells whether it was just attached.
+priv fn Ear.note(mut ear: Ear, text: str) -> bool {
+    ear.said.push(text)
+    let attached = false
+    loop {
+        let at = ear.said.find("\n") ?? ear.said.len()
+        if at == ear.said.len() { return attached }
+        let line: str = ear.said[0..at].clone()
+        ear.said = ear.said[at + 1..ear.said.len()].clone()
+        if line.starts_with("Listening for events") {
+            ear.open = true
+            attached = true
+        } else if line.contains("reconnecting") || line.contains("retrying") || line.contains("creating it again") {
+            ear.open = false
+            attached = false
+        }
+    }
+}

@@ -29,7 +29,7 @@ Options for watch and status
   --branch <name>    the branch a commit was pushed to; ignore runs from elsewhere
   --own              wake for comments from your own account too
   --timeout <time>   stop waiting after this long (watch 30m, status 2m)
-  --interval <time>  time between reads (30s)
+  --interval <time>  time between reads (30s; longer while GitHub sends events)
   --settle <time>    how long finished checks must stay unchanged (1m)
   --appear <time>    how long to wait for a first check (2m)
   --bot-wait <time>  how long to wait for a requested bot review (5m)
@@ -258,10 +258,12 @@ priv fn watch(o: WatchOptions, w: std.sys.SignalWatcher) -> Report needs { std.s
         let q = request_for(o, t, std.sys.Clock.wall().ns) catch { u => fail Stopped { why: u.why.clone() } }
         let rules = bot_rules(settings)
         let caller = open_client(t.forge, t.host, t.project, settings, vars, deadline, w)?
+        let live = t.host == "github.com" && t.subject is .Change(_) && !o.once
+        let listener: Option<Caller> = if live { .Some(caller.clone()) } else { .None }
         provide { Client.Cli(caller, w) } {
             match t.forge {
-                .GitHub => provide { Forge.GitHub(t, rules) } { wait(q, started, w)? }
-                .GitLab => provide { Forge.GitLab(t, rules) } { wait(q, started, w)? }
+                .GitHub => provide { Forge.GitHub(t, rules) } { wait(q, started, listener, w)? }
+                .GitLab => provide { Forge.GitLab(t, rules) } { wait(q, started, .None, w)? }
             }
         }
     }
