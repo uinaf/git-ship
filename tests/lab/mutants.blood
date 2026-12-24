@@ -136,10 +136,10 @@ priv fn play(me: str, d: str, names: Vec<str>) -> str needs { World } fails { Wr
 priv fn copy(from: str, to: str) needs { World } fails { Wrong } { if tell("cp", ["-R", from.clone(), to.clone()], ".")?.status != .Code(0) { fail wrong("cannot copy $from") } }
 
 /// Tries one bug at a desk that no other worker uses.
-priv fn catches(m: Mutant, me: str, top: str, width: u64) needs { World } fails { Wrong } {
+priv fn catches(m: Mutant, me: str, top: str) needs { World } fails { Wrong } {
     let n: u64 = 0
     while (try std.sys.Fs.create_dir("$top/$n.taken")).is_err() {
-        n = (n + 1) % width
+        n = (n + 1) % WIDE
         if n == 0 { pause(20) }
     }
     defer { let _ = try std.sys.Fs.remove_tree("$top/$n.taken") }
@@ -166,9 +166,8 @@ pub fn try_mutants(me: str, root: str, top: str, part: u64, parts: u64) -> bool 
     let said = play(me, healthy, names)?
     if !said.contains("${names.len()} passed, 0 failed") { fail wrong("the scenarios fail without any bug, so they can't prove anything\n$said") }
     std.sys.Stdio.eprintln("passed  ${names.len()} scenarios without a bug")
-    let width = std.num.max(std.tasks.Tasks.width(), 1)
-    for n in 0..width { copy(healthy, "$top/$n")? }
-    let results = std.tasks.par_map_dynamic(mine, 1) { m => try { catches(m, me, top, width)?; "" } catch { Wrong { why } => why } }
+    for n in 0..WIDE { copy(healthy, "$top/$n")? }
+    let results = at_once(mine) { m => try { catches(m, me, top)?; "" } catch { Wrong { why } => why } }
     let good = true
     for i in 0..mine.len() {
         std.sys.Stdio.eprintln("${if results[i].is_empty() { "caught " } else { "ALIVE  " }} ${mine[i].name} ${results[i]}")
