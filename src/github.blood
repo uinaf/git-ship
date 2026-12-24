@@ -17,11 +17,19 @@ struct GhId { database_id: Option<u64> }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-struct GhWorkflowRun { database_id: Option<u64>, event: str, workflow: Option<GhId> }
+struct GhWorkflow { database_id: Option<u64>, name: Option<str> }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-struct GhSuite { app: Option<GhId>, branch: Option<GhName>, workflow_run: Option<GhWorkflowRun> }
+struct GhWorkflowRun { database_id: Option<u64>, url: Option<str>, event: str, workflow: Option<GhWorkflow> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct GhSuite { status: Option<str>, conclusion: Option<str>, app: Option<GhId>, branch: Option<GhName>, workflow_run: Option<GhWorkflowRun> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct GhSuites { page_info: GhPage, nodes: Vec<GhSuite> }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -54,7 +62,7 @@ struct GhParents { nodes: Vec<GhOid> }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-struct GhCommit { oid: str, committed_date: Option<str>, url: Option<str>, parents: Option<GhParents>, status_check_rollup: Option<GhRollup> }
+struct GhCommit { oid: str, committed_date: Option<str>, url: Option<str>, parents: Option<GhParents>, status_check_rollup: Option<GhRollup>, check_suites: Option<GhSuites> }
 
 @derive(std.Json)
 struct GhCommitNode { commit: GhCommit }
@@ -447,8 +455,29 @@ priv fn pull_blockers(p: GhPull, head: str) -> Vec<Reason> {
     out
 }
 
+/// The waiting workflows that the pull request itself shows. Nothing means it does not show enough to tell.
+priv fn shown_unapproved(suites: Option<GhSuites>, head: str) -> Option<Vec<Reason>> {
+    let .Some(all) = suites else { return .None }
+    if all.page_info.has_next_page { return .None }
+    let found: Vec<Latest> = []
+    for s in all.nodes {
+        let held = s.conclusion is .Some("ACTION_REQUIRED")
+        let .Some(run) = s.workflow_run else {
+            if held { return .None }
+            continue
+        }
+        let (.Some(id), .Some(flow)) = (run.database_id, run.workflow.clone()) else { return .None }
+        if run.event != "pull_request" && run.event != "pull_request_target" { continue }
+        let key = flow.database_id ?? 0
+        let check = Check { name: flow.name.clone() ?? "workflow $key", sha: head.clone(), state: if held { .Manual } else { .Passed }, url: run.url.clone() }
+        keep_newest(mut found, Latest { key: "$key\n${run.event}", run: id, check })
+    }
+    .Some([reason(.WorkflowApproval, f.check.name, f.check.url) for f in found if f.check.state is .Manual])
+}
+
 /// Workflows on a fork's change that a maintainer must approve create no checks at all. Nothing means the forge hid them.
-priv fn unapproved(t: Target, head: str) -> Option<Vec<Reason>> needs { Client } fails { ReadError } {
+priv fn unapproved(t: Target, head: str, suites: Option<GhSuites>) -> Option<Vec<Reason>> needs { Client } fails { ReadError } {
+    if shown_unapproved(suites, head) is .Some(held) { return .Some(held.clone()) }
     let found: Vec<Latest> = []
     for page in 1..=PAGE_LIMIT {
         let more = false
@@ -472,7 +501,7 @@ priv fn unapproved(t: Target, head: str) -> Option<Vec<Reason>> needs { Client }
 }
 
 const PULL_QUERY: str = """
-query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:String){viewer{__typename login} repository(owner:$$owner,name:$$repo){pullRequest(number:$$number){url state isDraft mergeStateStatus reviewDecision headRefOid baseRefName headRefName headRef{target{oid}} headRepository{nameWithOwner} isInMergeQueue timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT,PULL_REQUEST_COMMIT,HEAD_REF_FORCE_PUSHED_EVENT]){nodes{__typename ...on RemovedFromMergeQueueEvent{reason}}} autoMergeRequest{enabledAt} reactionGroups{content reactors{totalCount}} mergeCommit{oid} potentialMergeCommit{oid parents(first:2){nodes{oid}} statusCheckRollup{contexts(first:100){@CONTEXTS}}} commits(last:1){nodes{commit{oid committedDate statusCheckRollup{contexts(first:100,after:$$checks){@CONTEXTS}}}}} reviewRequests(first:100){nodes{requestedReviewer{__typename ...on User{login} ...on Bot{login} ...on Team{slug} ...on Mannequin{login}}}} reviews(last:100){nodes{@AUTHORED authorCanPushToRepository state submittedAt url body}} latestOpinionatedReviews(first:100){nodes{@AUTHORED authorCanPushToRepository state url commit{oid}}} comments(last:100){nodes{@AUTHORED publishedAt url@BODY}} reviewThreads(first:100,after:$$threads){pageInfo{hasNextPage endCursor} nodes{isResolved path line comments(last:50){nodes{@AUTHORED publishedAt url}}}}}}}
+query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:String){viewer{__typename login} repository(owner:$$owner,name:$$repo){pullRequest(number:$$number){url state isDraft mergeStateStatus reviewDecision headRefOid baseRefName headRefName headRef{target{oid}} headRepository{nameWithOwner} isInMergeQueue timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT,PULL_REQUEST_COMMIT,HEAD_REF_FORCE_PUSHED_EVENT]){nodes{__typename ...on RemovedFromMergeQueueEvent{reason}}} autoMergeRequest{enabledAt} reactionGroups{content reactors{totalCount}} mergeCommit{oid} potentialMergeCommit{oid parents(first:2){nodes{oid}} statusCheckRollup{contexts(first:100){@CONTEXTS}}} commits(last:1){nodes{commit{oid committedDate checkSuites(first:100){pageInfo{hasNextPage endCursor} nodes{status conclusion workflowRun{databaseId url event workflow{databaseId name}}}} statusCheckRollup{contexts(first:100,after:$$checks){@CONTEXTS}}}}} reviewRequests(first:100){nodes{requestedReviewer{__typename ...on User{login} ...on Bot{login} ...on Team{slug} ...on Mannequin{login}}}} reviews(last:100){nodes{@AUTHORED authorCanPushToRepository state submittedAt url body}} latestOpinionatedReviews(first:100){nodes{@AUTHORED authorCanPushToRepository state url commit{oid}}} comments(last:100){nodes{@AUTHORED publishedAt url@BODY}} reviewThreads(first:100,after:$$threads){pageInfo{hasNextPage endCursor} nodes{isResolved path line comments(last:50){nodes{@AUTHORED publishedAt url}}}}}}}
 """
 
 /// What all pages of one pull request add up to.
@@ -480,6 +509,7 @@ struct PullRead {
     head: str = ""
     head_at: i64 = 0
     checks: Vec<Latest> = []
+    suites: Option<GhSuites> = .None
     checks_after: str = ""
     threads_after: str = ""
     activity: Vec<Activity> = []
@@ -503,6 +533,7 @@ priv fn add_page(mut r: PullRead, p: GhPull, viewer: str) -> bool fails { ReadEr
     for node in p.commits.nodes {
         if node.commit.oid != r.head { fail .Transient("the head moved while reading") }
         if node.commit.committed_date is .Some(at) { r.head_at = instant(at)? }
+        if first { r.suites = node.commit.check_suites.clone() }
         if node.commit.status_check_rollup is .Some(rollup) {
             add_contexts(mut r.checks, rollup.contexts.nodes, node.commit.oid, .None)?
             if rollup.contexts.page_info.end_cursor is .Some(cursor) { r.checks_after = cursor.clone() }
@@ -612,7 +643,7 @@ pub fn github_pull(t: Target, number: u64, rules: Vec<BotRule>, cache: view std.
     if !(life is .Open) { return snap }
     let link: Option<str> = .Some(p.url.clone())
     snap.blockers = pull_blockers(p, r.head)
-    match unapproved(t, r.head)? {
+    match unapproved(t, r.head, r.suites)? {
         .Some(held) => { snap.urgent = held }
         .None => { snap.notes.push(reason(.WorkflowsHidden, "the forge did not show whether a workflow waits for approval", link)) }
     }

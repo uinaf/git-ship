@@ -251,11 +251,16 @@ def post(id, login="rev", assoc="MEMBER", at=T0, kind="User", **kw):
     return {"id": id, "author": who(login, kind), "authorAssociation": assoc, "url": f"https://github.com/c/{id}", "publishedAt": at, **kw}
 
 
-def pull(head=A, checks=(), **kw):
+def suite(id=5, conclusion="ACTION_REQUIRED", wf=1, event="pull_request"):
+    flow = {"databaseId": id, "url": f"https://github.com/r/{id}", "event": event, "workflow": {"databaseId": wf, "name": "deploy"}}
+    return {"status": "COMPLETED" if conclusion else "QUEUED", "conclusion": conclusion, "app": {"databaseId": 15368}, "branch": None, "workflowRun": flow if wf else None}
+
+
+def pull(head=A, checks=(), suites=(), **kw):
     p = {"url": GH.url, "state": "OPEN", "isDraft": False, "mergeStateStatus": "CLEAN", "reviewDecision": None, "headRefOid": head,
          "baseRefName": "main", "mergeCommit": None, "potentialMergeCommit": None, "reviewRequests": {"nodes": []}, "reviews": {"nodes": []},
          "latestOpinionatedReviews": {"nodes": []}, "comments": {"nodes": []}, "reviewThreads": page([]),
-         "commits": {"nodes": [{"commit": {"oid": head, "statusCheckRollup": {"contexts": page(list(checks))} if checks else None}}]}}
+         "commits": {"nodes": [{"commit": {"oid": head, "statusCheckRollup": {"contexts": page(list(checks))} if checks else None, "checkSuites": page(list(suites))}}]}}
     p.update(kw)
     return {"data": {"viewer": who("me"), "repository": {"pullRequest": p}}}
 
@@ -269,8 +274,7 @@ RULED = merge(OPEN, {"repos/acme/tool/rules/branches/main": rules(("verify", 153
 
 
 def gh(p, base=RULED, **more):
-    runs = {f"repos/acme/tool/actions/runs?head_sha={sha}": {"workflow_runs": []} for sha in (A, B)}
-    return merge(base, {**runs, "graphql:pull:acme/tool:7": p, "repos/acme/tool/issues/7/reactions?content=eyes": [], **more})
+    return merge(base, {"graphql:pull:acme/tool:7": p, "repos/acme/tool/issues/7/reactions?content=eyes": [], **more})
 
 
 @case
@@ -1136,15 +1140,34 @@ def gh_eyes_mean_a_bot_is_working():
 @case
 def gh_workflow_waits_for_approval():
     key = f"repos/acme/tool/actions/runs?head_sha={A}"
-    held = lambda **kw: {key: {"workflow_runs": [action(5, "action_required", "pull_request", **kw)]}}
     for checks, base in (([], OPEN), ([run("label", "SKIPPED")], OPEN), ([], RULED)):
-        r = GH.run([gh(pull(A, checks), base, **held())]).expect(1, "attention", ["workflow_approval"])
-        assert r.json["reasons"][0]["detail"] == "deploy"
+        r = GH.run([gh(pull(A, checks, [suite()]), base)]).expect(1, "attention", ["workflow_approval"])
+        assert r.json["reasons"][0]["detail"] == "deploy" and r.json["reasons"][0]["url"] == "https://github.com/r/5"
+    GH.run([gh(pull(A, [run()], [suite(6, "SUCCESS"), suite(5)]))]).expect(0, "ready", [])
+    GH.run([gh(pull(A, [run()], [suite(6, "SUCCESS", wf=2), suite(5)]))]).expect(1, "attention", ["workflow_approval"])
+    GH.run([gh(pull(A, [run()], [suite(event="push")]))]).expect(0, "ready", [])
+
+
+@case
+def gh_partial_suites_ask_for_the_runs():
+    key = f"repos/acme/tool/actions/runs?head_sha={A}"
+    def pull(head, checks=(), **kw):
+        p = globals()["pull"](head, checks, **kw)
+        p["data"]["repository"]["pullRequest"]["commits"]["nodes"][0]["commit"]["checkSuites"]["pageInfo"]["hasNextPage"] = True
+        return p
     early = {key: {"workflow_runs": [{**action(5, None, "pull_request"), "status": "action_required"}]}}
     GH.run([gh(pull(A), OPEN, **early)]).expect(1, "attention", ["workflow_approval"])
     rerun = {key: {"workflow_runs": [action(6, "success", "pull_request"), action(5, "action_required", "pull_request")]}}
     GH.run([gh(pull(A, [run()]), **rerun)]).expect(0, "ready", [])
     GH.run([gh(pull(A, [run()]), **{key: DENIED})]).expect(0, "ready", ["workflows_hidden"])
+    unnamed = globals()["pull"](A, [run()], [suite(wf=None)])
+    GH.run([gh(unnamed, **{key: DENIED})]).expect(0, "ready", ["workflows_hidden"])
+
+
+@case
+def gh_waiting_costs_one_request():
+    r = GH.run([gh(pull(A, [run(conclusion=None)]))] * 4 + [gh(pull(A, [run()]))]).expect(0, "ready", [])
+    assert not [c for c in r.calls if "actions/runs" in c], r.calls
 
 
 @case
