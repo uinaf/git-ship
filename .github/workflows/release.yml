@@ -10,7 +10,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: release-${{ github.event_name == 'pull_request' && github.ref || format('{0}-main', github.repository) }}
+  group: release-${{ github.ref }}
   cancel-in-progress: false
   queue: max
 
@@ -100,6 +100,7 @@ jobs:
           name: build-${{ matrix.platform }}
           path: dist/*.tar.gz
           if-no-files-found: error
+          overwrite: true
 
   # SAFETY: this job holds the signing key, so it must not run code from this repository or the binary.
   sign:
