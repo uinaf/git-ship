@@ -376,12 +376,12 @@ priv fn plan_requests(mut s: Show) needs { World } fails { Wrong } {
         same(got.next(), "")?
         r.run(["switch -q --detach"])?
         same(s.plan(r, need)?.next(), "git switch -c your-branch\ngit push -u origin refs/heads/your-branch\ngh pr create --base main\ngit ship watch")?
-        for (value, shown) in [("env GH_CONFIG_DIR=/work gh", "env GH_CONFIG_DIR=/work gh pr create --base main"), ("env GH_TOKEN=hunter2 gh", "null")] {
+        for (value, shown) in [("env GH_CONFIG_DIR=/work gh", "\nenv GH_CONFIG_DIR=/work gh pr create --base main\ngit ship watch"), ("env GH_TOKEN=hunter2 gh", "")] {
             let r = s.repo()?
             r.mine("ship.https://github.com/acme.command", value)
             let got = s.plan(r, ghp(r, rules: [rule("pull_request")]))?
             got.plans(0, "request")?
-            same(got.get("next.1"), shown)?
+            same(got.next(), "git push -u origin refs/heads/topic$shown")?
             check(!got.out.contains("hunter2") && !got.err.contains("hunter2"), "it repeats a token")?
         }
         let r = s.repo(GL_REPO)?

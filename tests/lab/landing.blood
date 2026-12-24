@@ -42,6 +42,7 @@ priv fn gh_landing(mut s: Show) needs { World } fails { Wrong } {
     }
     if s.takes("gh_merge_of_another_head_is_not_yours") {
         s.gh([merged([action()])], args: ["--head", B])?.expect(1, "head_changed", "", "'previous': '$B', 'head': '$A', 'landed': '$M'")?
+        s.gh([gh(pull(B, [run(conclusion: "")])), merged([action()])])?.expect(1, "head_changed", "", "'previous': '$B', 'head': '$A', 'landed': '$M'")?
         let seen = s.gh([gh(pull(B, [run()]))])?
         seen.expect(0, "ready")?
         let other = s.gh([merged([action()])], args: ["--since", seen.cursor()])?

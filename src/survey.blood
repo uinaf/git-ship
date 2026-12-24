@@ -81,8 +81,8 @@ priv fn next_steps(s: Spot, route: Route, l: Landing, change: Option<Change>) ->
         return if l.can_branch { ["git push -u $remote $ref", "git ship watch ${open.url} --head $head"] } else { [] }
     }
     if !l.can_branch { return [] }
-    let .Some(client) = s.client else { return [] }
     out.push("git push -u $remote $ref")
+    let .Some(client) = s.client else { return out }
     let alone = s.c.remotes.len() < 2 && l.parent is .None
     let place = "${s.d.host}/${s.d.project}"
     out.push(match s.kind {
