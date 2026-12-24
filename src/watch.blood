@@ -71,6 +71,12 @@ struct Watch {
     started_well: bool = false
     /// A forge starts to look for conflicts when someone reads the change. The next read can name them.
     read_twice: bool = false
+    /// The last report named every blocker, so only something new matters.
+    known: bool = false
+    /// Whether a check still runs.
+    running: bool = false
+    /// An event can arrive before the forge shows its change, so the read after it needs a second one soon.
+    fresh: bool = false
 }
 
 @derive(Copy)
@@ -223,6 +229,7 @@ priv fn knows_already(mut s: Watch, reasons: Vec<Reason>) -> bool needs { std.sy
     note("nothing new since the last report: ${names(reasons)}", mut s.shown)
     s.last.outcome = .Pending
     s.last.reasons = reasons.clone()
+    s.known = true
     true
 }
 
@@ -272,6 +279,9 @@ priv fn after_read(mut s: Watch, snap: Snapshot, now: u64, pause: u64) -> Next n
     s.failures = 0
     s.trouble = .None
     s.started_well = true
+    s.known = false
+    s.running = false
+    for c in snap.checks { if c.state is .Pending { s.running = true } }
     if lags(s.expected, snap) && (s.q.once || now - s.started < s.q.patience.appear) {
         start_memory(mut s, snap)?
         if s.memory is .Some(m) {
@@ -368,25 +378,58 @@ priv fn interrupted(wake: u64, w: std.sys.SignalWatcher) -> bool needs { std.sys
     }
 }
 
-pub fn wait(q: Request, started: u64, w: std.sys.SignalWatcher) -> Report
-    needs { Forge, Git, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
+/// `caller` is the client that can listen for events, if there is one.
+pub fn wait(q: Request, started: u64, caller: Option<Caller>, w: std.sys.SignalWatcher) -> Report
+    needs { Forge, Git, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { Stopped }
 {
     let s = begin(q, started)
-    follow(mut s, w) catch { e => {
-        if s.last.cursor is .Some(cursor) { std.sys.Stdio.eprintln("git-ship: resume with --since $cursor") }
-        fail e
-    } }
+    let ear = Ear {}
+    let result = try follow(mut s, mut ear, caller, w)
+    ear.close()
+    match move result {
+        .Ok(_) => {}
+        .Err(e) => {
+            if s.last.cursor is .Some(cursor) { std.sys.Stdio.eprintln("git-ship: resume with --since $cursor") }
+            fail e
+        }
+    }
     for n in s.news { s.last.reasons.push(n.clone()) }
     s.last
 }
 
-priv fn follow(mut s: Watch, w: std.sys.SignalWatcher)
-    needs { Forge, Git, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
+/// How long silence is good for. Events don't cover a job inside a running workflow, a commit status or a rule,
+/// so git-ship still looks by itself, only less often.
+priv fn calm(s: Watch) -> u64 {
+    if s.fresh { return s.q.interval }
+    if s.known { return s.q.interval * (if s.running { 2 } else { 10 }) }
+    for r in s.last.reasons { if r.code != .CheckPending && r.code != .CheckMissing { return s.q.interval } }
+    s.q.interval * 2
+}
+
+/// Pauses until the next read. False means a signal came.
+priv fn rest(mut s: Watch, mut ear: Ear, caller: Option<Caller>, time: u64, read_at: u64, w: std.sys.SignalWatcher) -> bool
+    needs { std.sys.Clock, std.sys.Process, std.sys.Signals }
+    fails { Stopped }
+{
+    let now = std.sys.Clock.now()
+    let .Some(c) = caller else { return !interrupted(std.num.min(s.deadline, now + time), w)? }
+    if time != s.q.interval || s.trouble.is_some() || s.merged.is_some() { return !interrupted(std.num.min(s.deadline, now + time), w)? }
+    ear.start(c, s.q.target.url())
+    let heard = ear.hear(std.num.min(s.deadline, now + (if ear.open { calm(s) } else { time })), time, w)
+    s.fresh = heard is .News
+    let gap = std.num.min(s.deadline, read_at + std.num.min(time, RETRY_WAIT_NS))
+    while heard is .News && std.sys.Clock.now() < gap { heard = if ear.hear(gap, time, w) is .Interrupted { .Interrupted } else { .News } }
+    !(heard is .Interrupted)
+}
+
+priv fn follow(mut s: Watch, mut ear: Ear, caller: Option<Caller>, w: std.sys.SignalWatcher)
+    needs { Forge, Git, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { Stopped }
 {
     let pause = if s.q.once { std.num.min(s.q.interval, RETRY_WAIT_NS) } else { s.q.interval }
     loop {
+        let read_at = std.sys.Clock.now()
         let next = match (try read(s)) {
             .Ok(snap) => after_read(mut s, snap, std.sys.Clock.now(), pause)?
             .Err(e) => after_failure(mut s, e, std.sys.Clock.now(), pause)?
@@ -398,14 +441,13 @@ priv fn follow(mut s: Watch, w: std.sys.SignalWatcher)
                 }
                 return
             }
-            .ReadAgain => {}
+            .ReadAgain => { ear.stop() }
             .Pause(time) => {
-                let wake = std.num.min(s.deadline, std.sys.Clock.now() + time)
-                if interrupted(wake, w)? {
+                if !rest(mut s, mut ear, caller, time, read_at, w)? {
                     s.last.outcome = .Interrupted
                     return
                 }
-                if wake >= s.deadline {
+                if std.sys.Clock.now() >= s.deadline {
                     s.last.outcome = .Timeout
                     if s.trouble is .Some(why) { s.last.reasons.push(why.clone()) }
                     return

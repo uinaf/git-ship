@@ -96,6 +96,11 @@ MUTANTS = [
     ("trust a partial list of workflows", "github.blood", "if all.page_info.has_next_page { return .None }", "", "gh_partial_suites_ask_for_the_runs"),
     ("ignore a held run without a name", "github.blood", "if held { return .None }", "", "gh_partial_suites_ask_for_the_runs"),
     ("ask for the runs on every read", "github.blood", "if shown_unapproved(suites, head) is .Some(held) { return .Some(held.clone()) }", "", "gh_waiting_costs_one_request"),
+    ("sleep through an event", "listen.blood", "if attached || !out.is_empty() { return .News }", "if attached { return .News }", "events_end_a_pause"),
+    ("trust the stream before it is read", "listen.blood", "if attached || !out.is_empty() { return .News }", "if !out.is_empty() { return .News }", "events_end_a_pause"),
+    ("trust silence after the stream broke", "listen.blood", "            ear.open = false\n            attached = false\n", "", "silence_counts_only_while_the_stream_is_open"),
+    ("poll as often with events", "watch.blood", "if ear.open { calm(s) } else { time }", "time", "silence_counts_only_while_the_stream_is_open"),
+    ("trust silence without a stream", "watch.blood", "if ear.open { calm(s) } else { time }", "calm(s)", "silence_counts_only_while_the_stream_is_open"),
     ("replace a skill its user edited", "install.blood", "if state != .Absent && state != .Outdated { return state }", "", "skill_installs_without_overwriting"),
 ]
 

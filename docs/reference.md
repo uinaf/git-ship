@@ -100,6 +100,20 @@ blocks the merge, and the checks stayed unchanged for a minute.
 - An outage doesn't end a watch that has read the change once. It keeps trying
   until the timeout.
 
+## Events on GitHub
+
+On github.com, `watch` also listens for events with `gh event listen`, so it reads
+a pull request as soon as something happens. It needs `gh` 2.105 or newer and an
+account in GitHub's [preview](https://docs.github.com/en/integrations/how-tos/using-github-event-streams).
+Without them it only polls, and says nothing about it.
+
+- While GitHub sends events, git-ship polls less: at twice the `--interval` while
+  checks run, and at ten times when only something new can wake it. GitHub sends no
+  event for a failed job inside a running workflow, a commit status, a changed rule
+  or a resolved thread, so those can take that long.
+- GitHub keeps a subscription on your account for each pull request, for 24 hours.
+  An account can have 100. After that, git-ship only polls.
+
 ## What a plan promises
 
 | Route | Meaning |

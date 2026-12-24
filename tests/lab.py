@@ -135,7 +135,7 @@ class Lab:
                 break
         return r
 
-    def once(self, steps, *args, cmd="watch", env=None, sig=None, url=None, js=True, fast=True, path=True, repo=None, at=None, known=None):
+    def once(self, steps, *args, cmd="watch", env=None, sig=None, url=None, js=True, fast=True, path=True, repo=None, at=None, known=None, events=()):
         if CLIENTS:
             token = "s3cret-" + os.urandom(8).hex()
             host = {"GH_HOST": HOST, "GH_ENTERPRISE_TOKEN": token, "GITLAB_HOST": HOST, "GITLAB_TOKEN": token, "SSL_CERT_FILE": CERT}
@@ -147,7 +147,7 @@ class Lab:
             os.mkdir(d + "/bin")
             if path:
                 os.symlink(ROOT + "/tests/forge", f"{d}/bin/{self.tool}")
-            json.dump({"known": [self.host] if known is None else known, "host": self.host, "ticks": self.ticks, "steps": steps}, open(d + "/lab.json", "w"))
+            json.dump({"known": [self.host] if known is None else known, "host": self.host, "ticks": self.ticks, "steps": steps, "url": url or self.url, "events": events}, open(d + "/lab.json", "w"))
             argv = [BIN, cmd, *([] if url == "" else [url or self.url]), *(FAST if fast else []), *(["--json"] if js else []), *args]
             if repo:
                 argv = [BIN, "plan", *(["--json"] if js else []), *args]
@@ -177,6 +177,7 @@ class Lab:
             r.calls, r.refused = read("calls"), read("refused")
             if CLIENTS:
                 r.calls, r.refused = mine["calls"], mine["refused"]
+            r.listened = read("listened")
             r.env = [json.loads(x) for x in read("env")]
             end = time.monotonic() + 5
             while (alive := [x for x in map(int, read("pids")) if not dead(x)]) and time.monotonic() < end:
@@ -1162,6 +1163,48 @@ def gh_partial_suites_ask_for_the_runs():
     GH.run([gh(pull(A, [run()]), **{key: DENIED})]).expect(0, "ready", ["workflows_hidden"])
     unnamed = globals()["pull"](A, [run()], [suite(wf=None)])
     GH.run([gh(unnamed, **{key: DENIED})]).expect(0, "ready", ["workflows_hidden"])
+
+
+READY = [0, 2, "Listening for events.\nChanges made before this point are not reported; read the current state now.\n"]
+
+
+def sent(wait, kind="check_suite.status.changed"):
+    return [wait, 1, json.dumps({"type": f"com.github.pull_request.{kind}.v1", "data": {"api_url": "https://api.github.com/x"}}) + "\n"]
+
+
+@case
+def events_end_a_pause():
+    if CLIENTS:
+        return
+    wait, bad = (gh(pull(A, [run(conclusion=c)])) for c in (None, "FAILURE"))
+    slow = ("--interval", "20s", "--timeout", "60s")
+    r = GH.run([wait, wait, bad], *slow, events=[READY, sent(3)]).expect(1, "attention", ["check_failed"])
+    assert r.ms < 15000 and len(r.listened) == 1, (r.ms, r.listened)
+    r = GH.run([wait, bad], *slow, events=[READY]).expect(1, "attention", ["check_failed"])
+    assert r.ms < 15000, r.ms
+    GH.run([wait], *slow, events=[READY], sig=signal.SIGINT).expect(130, "interrupted", head=A)
+
+
+@case
+def silence_counts_only_while_the_stream_is_open():
+    if CLIENTS:
+        return
+    wait = gh(pull(A, [run(conclusion=None)]))
+    person = gh(pull(A, [run()], reviewRequests={"nodes": [{"requestedReviewer": who("rev")}]}))
+    told = GH.run([person]).expect(1, "attention", ["review_requested"]).cursor
+    reads = lambda steps, events, *args: len([c for c in GH.run(steps, "--interval", "250ms", "--timeout", "8s", *args, events=events).expect(3, "timeout").calls if c in GH.ticks])
+    lost = [0, 2, "Event stream closed, reconnecting.\n"]
+    polls, half, tenth, broken = reads([wait], []), reads([wait], [READY]), reads([person], [READY], "--since", told), reads([person], [READY, lost], "--since", told)
+    assert tenth * 2 < half < polls * 0.8 and broken > half, (polls, half, tenth, broken)
+
+
+@case
+def status_and_commits_do_not_listen():
+    assert not GH.run([gh(pull(A, [run(conclusion=None)]))], cmd="status", fast=False).expect(3, "pending").listened
+    done = {"graphql:pull:acme/tool:7": pull(A, state="MERGED", mergeCommit={"oid": M})}
+    wait = gh(pull(A, [run(conclusion=None)]))
+    r = GH.run([wait, merge(done, landed(M, runs=[action()]))], events=[READY]).expect(0, "runs_passed", [])
+    assert not r.orphans
 
 
 @case

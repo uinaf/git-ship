@@ -26,6 +26,19 @@ if argv[:2] == ["config", "get"]:
     elif tool == "gh":
         sys.exit('could not find key "user"')
     sys.exit()
+if argv[:2] == ["event", "listen"]:
+    if tool != "gh" or lab["host"] != "github.com" or argv[2:4] != ["--resource", lab["url"]] or argv[4] != "--event" or argv[6:8] != ["--follow", "--timeout"]:
+        refuse("listened to something else")
+    note("listened", argv[3])
+    import signal, time
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    for wait, fd, text in lab["events"]:
+        time.sleep(wait)
+        os.write(fd, text.encode())
+    if lab["events"]:
+        note("hanging", "1")
+        time.sleep(300)
+    sys.exit('unknown command "event" for "gh"')
 if argv[:3] != ["api", "--hostname", lab["host"]]:
     refuse("wrong host")
 rest = argv[3:]
