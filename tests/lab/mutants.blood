@@ -118,12 +118,18 @@ priv fn mutants() -> Vec<Mutant> {
         Mutant { name: "take a change in the spaces for the same patch", file: "branches.blood", old: "kept.push_bytes(line) }", new: "kept.push_str(std.text.from_utf8_lossy(line).replace(\" \", \"\").replace(\"\\t\", \"\")) }", want: "branches_that_landed" }
         Mutant { name: "take any change to a binary file for the same patch", file: "branches.blood", old: "\"--binary\", ", new: "", want: "branches_that_landed" }
         Mutant { name: "miss a patch that landed lower in the file", file: "branches.blood", old: "if begins(line, \"@@ \") {", new: "if false {", want: "branches_that_landed" }
+        Mutant { name: "take the same edit elsewhere in the file for the same patch", file: "branches.blood", old: "&& same_places(m, theirs, names, from, \"$$sha^\")? {", new: "{", want: "branches_that_landed" }
+        Mutant { name: "expect every patch at the same line", file: "branches.blood", old: "if old + added != theirs.starts[i][n] + removed { return false }", new: "return false", want: "branches_that_landed" }
+        Mutant { name: "believe an old request with the same name", file: "branches.blood", old: " && !(tip is .Some(there) && has_commit(there, r.change.head)?)", new: "", want: "branches_that_landed" }
+        Mutant { name: "look for a patch from the current folder", file: "branches.blood", old: ":(top,literal)", new: ":(literal)", want: "branches_compare_patches_with_care" }
+        Mutant { name: "call a patch missing that is too large to compare", file: "branches.blood", old: "else { return .Unsure }\n            mine", new: "else { return .Absent }\n            mine", want: "branches_compare_patches_with_care" }
+        Mutant { name: "miss an open request behind many others", file: "github.blood", old: "for _i in 0..MORE_PAGES {", new: "for _i in 0..0 {", want: "branches_that_landed" }
         Mutant { name: "offer a branch with later commits for deletion", file: "branches.blood", old: "let here = r.change.head == b.sha\n", new: "let here = true\n", want: "branches_that_landed" }
         Mutant { name: "offer a branch with an open request for deletion", file: "branches.blood", old: "if r.change.open { holds.push(", new: "if false { holds.push(", want: "branches_that_landed" }
         Mutant { name: "offer a checked-out branch for deletion", file: "branches.blood", old: "if b.worktree is .Some(path) { holds.push(", new: "if b.worktree is .Some(path) { let _ = (", want: "branches_that_landed" }
         Mutant { name: "take a merge into another branch for a landing", file: "branches.blood", old: "if r.to_default { proof.push", new: "if true { proof.push", want: "branches_that_landed" }
-        Mutant { name: "believe a stranger's branch with the same name", file: "branches.blood", old: "if r.ours || r.change.head == b.sha || has_commit(b, r.change.head)? {", new: "if true {", want: "branches_on_gitlab" }
-        Mutant { name: "miss commits after a merge from your fork", file: "branches.blood", old: " || has_commit(b, r.change.head)? {", new: " {", want: "branches_that_landed" }
+        Mutant { name: "believe a stranger's branch with the same name", file: "branches.blood", old: "if r.ours || r.change.head == b.sha || (has_commit(b.sha, r.change.head)? && !(tip is .Some(there) && has_commit(there, r.change.head)?)) {", new: "if true {", want: "branches_on_gitlab" }
+        Mutant { name: "miss commits after a merge from your fork", file: "branches.blood", old: " || (has_commit(b.sha, r.change.head)? && ", new: " || (false && ", want: "branches_that_landed" }
         Mutant { name: "hide that requests were not read", file: "branches.blood", old: "            notes.push(reason(.ForgeUnavailable,", new: "            let _ = (reason(.ForgeUnavailable,", want: "branches_say_what_was_not_checked" }
         Mutant { name: "read one page of named requests", file: "gitlab.blood", old: "if !got.merge_requests.page_info.has_next_page { break }", new: "break", want: "branches_on_gitlab" }
     ]

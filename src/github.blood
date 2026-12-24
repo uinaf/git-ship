@@ -685,14 +685,42 @@ pub fn github_change_from(t: Target, branch: str, sha: str, base: Option<str>) -
 
 /// How many names one query asks about.
 const NAMES: u64 = 50
-const NAMED: str = "{number state url headRefOid baseRefName headRepository{nameWithOwner}}"
+const NAMED: str = "pageInfo{hasNextPage endCursor} nodes{number state url headRefOid baseRefName headRepository{nameWithOwner}}"
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 struct GhFrom { number: u64, state: str, url: str, head_ref_oid: str, base_ref_name: str, head_repository: Option<GhNamed> }
 
 @derive(std.Json)
-struct GhFromList { nodes: Vec<GhFrom> }
+@std.Json(rename_all: "camelCase")
+struct GhFromPage { has_next_page: bool, end_cursor: Option<str> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct GhFromList { nodes: Vec<GhFrom>, page_info: GhFromPage }
+
+const MORE_PAGES: u64 = 10
+
+/// Many forks can use one name, so one page may not show the request that counts.
+priv fn more_named(place: str, name: str, first: GhFromList) -> Vec<GhFrom> needs { Client } fails { ReadError } {
+    let out = [p.clone() for p in first.nodes]
+    let page = first.page_info.clone()
+    let slash = place.find("/") ?? 0
+    for _i in 0..MORE_PAGES {
+        if !page.has_next_page { return out }
+        let raw = Client.query("query($$owner:String!,$$repo:String!,$$b0:String!,$$after:String){repository(owner:$$owner,name:$$repo){b0:pullRequests(headRefName:$$b0,first:100,after:$$after,orderBy:{field:UPDATED_AT,direction:DESC}){$NAMED}}}", ["owner=${place[0..slash]}", "repo=${place[slash + 1..place.len()]}", "b0=$name", "after=${page.end_cursor.clone() ?? ""}"])?
+        let all = std.json.Value.parse_bytes(raw.view_of()) catch { _ => fail ReadError.Transient("unexpected forge response") }
+        let next = named_list(child(child(child(all, "data"), "repository"), "b0"))?
+        for p in next.nodes { out.push(p.clone()) }
+        page = next.page_info.clone()
+    }
+    if page.has_next_page { fail .Fatal("the forge returned too many requests from branches called $name") }
+    out
+}
+
+priv fn named_list(v: std.json.Value) -> GhFromList fails { ReadError } {
+    std.json.decode<GhFromList>(v.encode()) catch { _ => fail ReadError.Transient("unexpected forge response") }
+}
 
 priv fn child(v: std.json.Value, key: str) -> std.json.Value {
     if v.get_view(key) is .Some(got) { got.to_owned() } else { .Null }
@@ -712,7 +740,7 @@ pub fn github_requests(t: Target, names: Vec<str>) -> Requests needs { Client } 
         let asks = ""
         for i in at..end {
             takes.push(",$$b${i - at}:String!")
-            asks.push(" b${i - at}:pullRequests(headRefName:$$b${i - at},first:20,orderBy:{field:UPDATED_AT,direction:DESC}){nodes$NAMED}")
+            asks.push(" b${i - at}:pullRequests(headRefName:$$b${i - at},first:20,orderBy:{field:UPDATED_AT,direction:DESC}){$NAMED}")
             vars.push("b${i - at}=${names[i]}")
         }
         let place = "nameWithOwner defaultBranchRef{name target{oid}}$asks"
@@ -727,8 +755,9 @@ pub fn github_requests(t: Target, names: Vec<str>) -> Requests needs { Client } 
             if where.is_null() { continue }
             let main = text_in(child(where, "defaultBranchRef"), "name")
             for i in at..end {
-                let list = std.json.decode<GhFromList>(child(where, "b${i - at}").encode()) catch { _ => fail ReadError.Transient("unexpected forge response") }
-                for p in list.nodes {
+                // git-ship never judges the default branch.
+                if names[i] == out.base { continue }
+                for p in more_named(text_in(where, "nameWithOwner"), names[i], named_list(child(where, "b${i - at}"))?)? {
                     let from = if p.head_repository is .Some(r) { r.name_with_owner.clone() } else { "" }
                     let change = Change { project: text_in(where, "nameWithOwner"), number: p.number, url: p.url.clone(), head: p.head_ref_oid.clone(), open: p.state == "OPEN", merged: p.state == "MERGED" }
                     out.found.push(NamedRequest { branch: names[i].clone(), change, base: p.base_ref_name.clone(), to_default: p.base_ref_name == main, ours: from == own })

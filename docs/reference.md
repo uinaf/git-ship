@@ -150,7 +150,7 @@ Without them it only polls, and says nothing about it.
 |---|---|
 | Every commit is on the default branch | merge commits and fast-forwards |
 | Its request was merged at exactly this commit | squash merges, also when the result was edited |
-| One commit on the default branch makes exactly the same change, spaces included | squash merges from a request under another name, or without one |
+| One commit on the default branch makes exactly the same change in the same place, spaces included | squash merges from a request under another name, or without one |
 
 - A branch that is checked out or has an open request is `keep`, whatever else is
   true. So is one with new commits after its request was merged.
@@ -158,7 +158,7 @@ Without them it only polls, and says nothing about it.
 - The default branch is the one the forge reports now. git-ship doesn't fetch, so it
   may ask you to.
 - If the forge doesn't answer, git-ship says so and compares with the default branch
-  as you last fetched it. That needs `origin/HEAD`, which `git clone` sets.
+  as you last fetched it. It can't see open requests then. That needs `origin/HEAD`, which `git clone` sets.
 - A change that landed and was reverted later still counts as landed.
 
 ## Limits

@@ -95,7 +95,8 @@ pub fn Desk.query(d: Desk, query: str, fields: Vec<(str, str)>) -> Answer needs 
     if query.contains("headRefName:") {
         let names: Vec<str> = []
         while !field(fields, "b${names.len()}").is_empty() { names.push(field(fields, "b${names.len()}")) }
-        return d.answer("graphql:named:${field(fields, "owner")}/${field(fields, "repo")}:${std.text.join(names, ",")}")?
+        let after = field(fields, "after")
+        return d.answer("graphql:named:${field(fields, "owner")}/${field(fields, "repo")}:${std.text.join(names, ",")}${if after.is_empty() { "" } else { ":after=$after" }}")?
     }
     let what = field(fields, "number")
     let kind = "pull"
