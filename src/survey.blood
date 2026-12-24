@@ -49,8 +49,8 @@ priv fn seen(sha: str) -> Option<Vec<Check>> needs { Forge } fails { Stopped } {
     Forge.evidence(sha) catch { e => fail read_failure(e) }
 }
 
-/// Where the plan is made, and the command that reaches the forge.
-pub struct Spot { c: Checkout, d: Destination, kind: ForgeKind, prefs: Prefs, client: str }
+/// Where the plan is made, and the command that reaches the forge, if it is safe to print.
+pub struct Spot { c: Checkout, d: Destination, kind: ForgeKind, prefs: Prefs, client: Option<str> }
 
 pub fn Spot.commit_url(s: Spot, sha: str) -> str {
     "https://${s.d.host}/${s.d.project}${if s.kind is .GitLab { "/-" } else { "" }}/commit/$sha"
@@ -68,22 +68,26 @@ priv fn next_steps(s: Spot, route: Route, l: Landing, change: Option<Change>) ->
     let out: Vec<str> = []
     let here: str = s.c.branch.clone() ?? l.branch.clone()
     let branch = "your-branch"
+    let ref = "refs/heads/your-branch"
     if here == l.branch { out.push("git switch -c your-branch") } else {
         let .Some(word) = shell_word(here) else { return [] }
+        let .Some(full) = shell_word("refs/heads/$here") else { return [] }
         branch = word
+        ref = full
     }
     if change is .Some(open) {
         if shell_word(open.url) != .Some(open.url.clone()) { return [] }
         if open.head == head { return ["git ship watch ${open.url}"] }
-        return if l.can_branch { ["git push -u $remote $branch", "git ship watch ${open.url} --head $head"] } else { [] }
+        return if l.can_branch { ["git push -u $remote $ref", "git ship watch ${open.url} --head $head"] } else { [] }
     }
     if !l.can_branch { return [] }
-    out.push("git push -u $remote $branch")
+    out.push("git push -u $remote $ref")
+    let .Some(client) = s.client else { return out }
     let alone = s.c.remotes.len() < 2 && l.parent is .None
     let place = "${s.d.host}/${s.d.project}"
     out.push(match s.kind {
-        .GitHub => "${s.client} pr create ${if alone { "" } else { "-R $place --head $branch " }}--base $base"
-        .GitLab => "${s.client} mr create ${if alone { "" } else { "-R https://$place --source-branch $branch " }}--target-branch $base"
+        .GitHub => "$client pr create ${if alone { "" } else { "-R $place --head $branch " }}--base $base"
+        .GitLab => "$client mr create ${if alone { "" } else { "-R https://$place --source-branch $branch " }}--target-branch $base"
     })
     out.push("git ship watch${if alone { "" } else { " --remote $remote" }}")
     out

@@ -655,6 +655,7 @@ pub fn github_pull(t: Target, number: u64, rules: Vec<BotRule>, cache: view std.
     if p.merge_state_status == "UNKNOWN" { snap.waits.push(reason(.MergeStateComputing, "", .None)) }
     add_busy_bots(t, number, p, r.head_at, mut snap)?
     apply_bot_rules(mut snap, r.notes, rules, r.head_at)
+    if p.merge_state_status == "BLOCKED" && snap.blockers.is_empty() { snap.blockers.push(reason(.RulesUnmet, "", link)) }
     if p.is_in_merge_queue ?? false { snap.waits.push(reason(.InMergeQueue, "", link)) }
     if p.auto_merge_request.is_some() && snap.blockers.is_empty() { snap.waits.push(reason(.AutoMerge, "", link)) }
     snap.required = if r.complete { known_rules(t, p.base_ref_name, cache)? } else { .None }

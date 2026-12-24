@@ -11,7 +11,11 @@ priv fn mutants() -> Vec<Mutant> {
         Mutant { name: "hide a skipped child", file: "gitlab.blood", old: "if child.status == \"skipped\" { notes.push(reason(.PipelineSkipped, \"pipeline $${child.id}\", b.web_url)) }", new: "if child.status == \"skipped\" {}", want: "gl_skipped_child_is_told" }
         Mutant { name: "lose late comments", file: "cursor.blood", old: "900_000_000_000", new: "60_000_000_000", want: "late_comments_are_not_lost" }
         Mutant { name: "lose the place while a push is on its way", file: "watch.blood", old: "            s.last.cursor = .Some(encode_cursor(s.q.target, Memory { head: want, awaited: true, told, ..m.clone() }))", new: "", want: "waiting_for_a_push_keeps_a_cursor" }
-        Mutant { name: "report another head's merge as yours", file: "watch.blood", old: "if s.q.head.is_some() && s.q.head != .Some(snap.head.clone()) {", new: "if false {", want: "gh_merge_of_another_head_is_not_yours" }
+        Mutant { name: "report another head's merge as yours", file: "watch.blood", old: "if m.head != snap.head {", new: "if s.q.head.is_some() && m.head != snap.head {", want: "gh_merge_of_another_head_is_not_yours" }
+        Mutant { name: "call a blocked change ready once its reviewer is a bot", file: "github.blood", old: "if p.merge_state_status == \"BLOCKED\" && ", new: "if false && ", want: "gh_bot_rules" }
+        Mutant { name: "suggest a forced push", file: "survey.blood", old: "shell_word(\"refs/heads/$$here\")", new: "shell_word(here)", want: "plan_never_suggests_a_forced_push" }
+        Mutant { name: "print a token from the command", file: "settings.blood", old: "&& name != \"HOME\" { return .None }", new: "&& name != \"HOME\" {}", want: "plan_says_what_comes_next" }
+        Mutant { name: "take any project path from the forge", file: "main.blood", old: "if !is_project(change.project) {", new: "if false {", want: "watch_finds_the_change_for_this_branch" }
         Mutant { name: "hide a blocker that the old head had too", file: "watch.blood", old: "if m.head == want { m.told.clone() } else { [] }", new: "m.told.clone()", want: "waiting_for_a_push_keeps_a_cursor" }
         Mutant { name: "forget which push a cursor waits for", file: "watch.blood", old: "if m.awaited && head is .None {", new: "if false {", want: "waiting_for_a_push_keeps_a_cursor" }
         Mutant { name: "print a raw usage error", file: "main.blood", old: "$${plain(why, 400)} (see", new: "$$why (see", want: "usage_errors_are_plain" }
@@ -67,7 +71,7 @@ priv fn mutants() -> Vec<Mutant> {
         Mutant { name: "stay quiet when a check fails again", file: "watch.blood", old: "m.told = [t.clone() for t in m.told if now.contains(t)]", new: "", want: "resume_waits_for_news" }
         Mutant { name: "hide a failed optional check", file: "decide.blood", old: "if c.state is .Failed { out.push(reason(.OptionalCheckFailed, c.name, c.url)) }", new: "", want: "gh_optional_failure_is_ignored_only_with_rules" }
         Mutant { name: "follow a stranger's request from a like-named branch", file: "gitlab.blood", old: "if p.id.is_some() && m.source_project_id != p.id { continue }", new: "", want: "watch_finds_the_change_for_this_branch" }
-        Mutant { name: "suggest a command with a hostile branch name", file: "survey.blood", old: "let .Some(word) = shell_word(here) else { return [] }", new: "let word = here.clone()", want: "plan_says_what_comes_next" }
+        Mutant { name: "suggest a command with a hostile branch name", file: "survey.blood", old: "let .Some(full) = shell_word(\"refs/heads/$$here\") else { return [] }", new: "let full = \"refs/heads/$$here\"", want: "plan_says_what_comes_next" }
         Mutant { name: "take a bot's eyes for a person's", file: "github.blood", old: "(u.kind == \"Bot\" || u.login.ends_with(\"[bot]\"))", new: "u.kind == \"Bot\"", want: "gh_eyes_mean_a_bot_is_working" }
         Mutant { name: "never call a private repository on the free plan ready", file: "github.blood", old: "if is_unoffered(why) { [] } else { fail .Denied(why.clone()) }", new: "fail .Denied(why.clone())", want: "gh_free_plan_has_no_rules" }
         Mutant { name: "take every refusal for a missing feature", file: "client.blood", old: "text.contains(\"upgrade to github\") && ", new: "", want: "gh_hidden_rules_are_unknown" }

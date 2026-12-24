@@ -141,3 +141,15 @@ test "a cursor survives a round trip" {
     let back = parse_cursor(encode_cursor(t, m), t, 10)?
     assert back.head == m.head && back.mark == 7 && back.seen.len() == 2 && back.viewer == "me"
 }
+
+test "a line that never ends does not fill the memory" {
+    let ear = Ear {}
+    let block = "x"
+    while block.len() < 4_096 { block.push(block.clone()) }
+    for _i in 0..64 {
+        assert !ear.note(block)
+        assert ear.said.len() <= LINE_LIMIT
+    }
+    assert ear.note("\nListening for events.\n")
+    provide { std.sys.Host } { ear.close() }
+}
