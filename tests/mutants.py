@@ -93,6 +93,9 @@ MUTANTS = [
     ("let the second read miss the deadline", "watch.blood", " && now + soon < s.deadline", "", "conflicts_are_told_with_a_failure"),
     ("announce a known conflict again", "watch.blood", "if computing.is_empty() { forget_solved(mut s, mut next, reasons) }", "forget_solved(mut s, mut next, reasons)", "conflicts_are_told_with_a_failure"),
     ("remember the landed commit as the head", "watch.blood", "    if s.merged.is_some() { return }\n", "", "a_followed_merge_keeps_the_head"),
+    ("trust a partial list of workflows", "github.blood", "if all.page_info.has_next_page { return .None }", "", "gh_partial_suites_ask_for_the_runs"),
+    ("ignore a held run without a name", "github.blood", "if held { return .None }", "", "gh_partial_suites_ask_for_the_runs"),
+    ("ask for the runs on every read", "github.blood", "if shown_unapproved(suites, head) is .Some(held) { return .Some(held.clone()) }", "", "gh_waiting_costs_one_request"),
     ("replace a skill its user edited", "install.blood", "if state != .Absent && state != .Outdated { return state }", "", "skill_installs_without_overwriting"),
 ]
 
