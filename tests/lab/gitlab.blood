@@ -151,7 +151,7 @@ priv fn gl_pipelines(mut s: Show) needs { World } fails { Wrong } {
         let r = s.gl([gl(status: "unchecked")], args: quick)?
         r.expect(1, "attention", "merge_state_unknown")?
         check(r.ms >= 300, "it stopped after ${r.ms} ms")?
-        s.gl([gl(status: "unchecked")], args: ["--merge-wait", "1ms", "--timeout", "900ms", "--since", r.cursor()])?.expect(3, "timeout", "merge_state_unknown")?
+        s.gl([gl(status: "unchecked")], args: ["--merge-wait", "1ms", "--timeout", "4s", "--since", r.cursor()])?.expect(3, "timeout", "merge_state_unknown")?
         s.gl([gl(status: "unchecked"), gl()], args: ["--merge-wait", "20s"])?.expect(0, "ready", "")?
         s.gl([gl(status: "checking", pipe: pipe(status: "running"))], args: ["--merge-wait", "1ms", "--timeout", "900ms"])?.expect(3, "timeout")?
         s.gl([gl(status: "unchecked")], cmd: ONCE, fast: false)?.expect(3, "pending", "merge_state_computing")?
