@@ -11,7 +11,13 @@ pub struct NamedRequest {
     pub ours: bool
 }
 
-pub struct Requests { base: str, tip: str, found: Vec<NamedRequest> }
+pub struct Requests {
+    base: str
+    tip: str
+    found: Vec<NamedRequest>
+    /// Names with more requests than git-ship reads.
+    crowded: Vec<str> = []
+}
 
 @derive(Copy, Eq, std.Json)
 @std.Json(rename_all: "snake_case")
@@ -69,66 +75,133 @@ priv fn begins(line: [u8], text: str) -> bool {
     true
 }
 
-/// A patch as a hash, without what depends on where it was applied: line numbers and the names of the blobs.
-pub fn patch_key(patch: [u8]) -> str {
+pub struct Patch {
+    /// The patch as a hash, without what depends on where it was applied: line numbers and the names of the blobs.
+    pub key: str
+    /// Where each hunk starts in the old file, for each file.
+    pub starts: Vec<Vec<u64>>
+}
+
+/// The numbers of a hunk header, `@@ -12,7 +14,8 @@`: the old start and length, then the new ones.
+priv fn hunk(line: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for word in std.text.from_utf8_lossy(line).split(" @@")[0].split(" ") {
+        if !word.starts_with("-") && !word.starts_with("+") { continue }
+        let digits: str = word[1..word.len()].clone()
+        let pair = digits.split(",")
+        out.push(std.num.parse_u64(pair[0]) ?? 0)
+        out.push(if pair.len() > 1 { std.num.parse_u64(pair[1]) ?? 0 } else { 1 })
+    }
+    while out.len() < 4 { out.push(0) }
+    out
+}
+
+pub fn read_patch(patch: [u8]) -> Patch {
     let kept = std.bytes.Bytes.new()
+    let starts: Vec<Vec<u64>> = []
     let start: u64 = 0
     for i in 0..patch.len {
         if patch[i] != '\n' && i + 1 < patch.len { continue }
         let line = patch[start..i + 1]
         start = i + 1
         if begins(line, "index ") { continue }
-        if begins(line, "@@ ") { kept.push_str("@@\n") } else { kept.push_bytes(line) }
+        if begins(line, "diff --git ") { starts.push([]) }
+        if begins(line, "@@ ") {
+            kept.push_str("@@\n")
+            let last = starts.len()
+            if last > 0 { starts[last - 1].push(hunk(line)[0]) }
+        } else { kept.push_bytes(line) }
     }
-    std.enc.hex_str(std.crypto.sha256(kept.view_of()))
+    Patch { key: std.enc.hex_str(std.crypto.sha256(kept.view_of())), starts }
 }
 
-/// Nothing when Git can't show the patch, or when it is empty or too large to compare.
-priv fn patch_of(from: str, to: str) -> Option<str> needs { Git } fails { Stopped } {
-    match (try Git.bytes(patch_args([from.clone(), to.clone()]))) {
-        .Ok(patch) => if patch.len() == 0 { .None } else { .Some(patch_key(patch.view_of())) }
+enum Look { Found { sha: str }, Absent, Unsure }
+
+/// Nothing when Git can't show the patch, or when it is too large to compare.
+priv fn patch_of(args: Vec<str>) -> Option<std.bytes.Bytes> needs { Git } fails { Stopped } {
+    match move (try Git.bytes(patch_args(args))) {
+        .Ok(patch) => .Some(patch.clone())
         .Err(.TooLarge) | .Err(.Exit { .. }) => .None
         .Err(e) => fail broken(e)
     }
 }
 
-/// The commit on the base that makes exactly the changes this branch makes, all in one.
-priv fn same_patch(b: LocalBranch, tip: str) -> Option<str> needs { Git } fails { Stopped } {
-    let .Some(from) = git_maybe(["merge-base", tip.clone(), b.sha.clone()])? else { return .None }
-    let .Some(numbers) = git_maybe(["diff-tree", "-r", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-relative", "--ignore-submodules=none", from.clone(), b.sha.clone()])? else { return .None }
-    let first = (git_maybe(["diff-tree", "-r", "-z", "--name-only", "--no-renames", "--no-relative", "--ignore-submodules=none", from.clone(), b.sha.clone()])? ?? "").split("\0")[0].clone()
-    if numbers.is_empty() || first.is_empty() { return .None }
+/// Names one file from the root, whatever the current directory is.
+priv fn file_at(name: str) -> str { ":(top,literal)$name" }
+
+/// Whether both patches change the same places. A file can hold the same lines twice, so equal text or equal line
+/// numbers are not enough. Nothing when Git can't tell.
+priv fn same_places(mine: Patch, theirs: Patch, names: Vec<str>, from: str, before: str) -> Option<bool> needs { Git } fails { Stopped } {
+    if mine.starts.len() != names.len() || theirs.starts.len() != names.len() { return .None }
+    for i in 0..names.len() {
+        if mine.starts[i].is_empty() && theirs.starts[i].is_empty() { continue }
+        let .Some(moved) = patch_of(["-U0", from.clone(), before.clone(), "--", file_at(names[i])])? else { return .None }
+        let hunks: Vec<Vec<u64>> = []
+        for line in std.text.from_utf8_lossy(moved.view_of()).lines() { if line.starts_with("@@ ") { hunks.push(hunk(std.bytes.of_str(line))) } }
+        if mine.starts[i].len() != theirs.starts[i].len() { return .Some(false) }
+        for n in 0..mine.starts[i].len() {
+            let old = mine.starts[i][n]
+            let added: u64 = 0
+            let removed: u64 = 0
+            for h in hunks {
+                let last = if h[1] == 0 { h[0] } else { h[0] + h[1] - 1 }
+                if last < old { removed += h[1]; added += h[3] }
+            }
+            if old + added != theirs.starts[i][n] + removed { return .Some(false) }
+        }
+    }
+    .Some(true)
+}
+
+/// Looks for the commit on the base that makes exactly the changes this branch makes, all in one.
+priv fn same_patch(b: LocalBranch, tip: str) -> Look needs { Git } fails { Stopped } {
+    let .Some(from) = git_maybe(["merge-base", tip.clone(), b.sha.clone()])? else { return .Absent }
+    let .Some(numbers) = git_maybe(["diff-tree", "-r", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-relative", "--ignore-submodules=none", from.clone(), b.sha.clone()])? else { return .Unsure }
+    let listed = git_maybe(["diff-tree", "-r", "-z", "--name-only", "--no-renames", "--no-relative", "--ignore-submodules=none", from.clone(), b.sha.clone()])? ?? ""
+    let names = [n.clone() for n in listed.split("\0") if !n.is_empty()]
+    if numbers.is_empty() || names.is_empty() { return .Absent }
     // Only a commit that touches the same files, with the same counts, is worth a closer look.
-    let history: str = match (try Git.ask(["--literal-pathspecs", "-c", "log.follow=false", "log", "--no-merges", "--no-color", "--format=commit %H", "--full-diff", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-relative", "--ignore-submodules=none", "$from..$tip", "--", first])) {
+    let history: str = match (try Git.ask(["-c", "log.follow=false", "log", "--no-merges", "--no-color", "--format=commit %H", "--full-diff", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-relative", "--ignore-submodules=none", "$from..$tip", "--", file_at(names[0])])) {
         .Ok(text) => text.clone()
-        .Err(.TooLarge) | .Err(.Exit { .. }) => return .None
+        .Err(.TooLarge) | .Err(.Exit { .. }) => return .Unsure
         .Err(e) => fail broken(e)
     }
-    let mine: Option<str> = .None
+    let mine: Option<Patch> = .None
+    let missed = false
     for part in "\n$history".split("\ncommit ") {
         let cut = index(part, "\n") ?? continue
         if part[cut..part.len()].trim() != numbers { continue }
         let sha: str = part[0..cut].trim().clone()
         if !is_sha(sha) { continue }
-        if mine is .None { mine = patch_of(from, b.sha)? }
-        if mine is .None { return .None }
-        if patch_of("$sha^", sha)? == mine { return .Some(sha) }
+        if mine is .None {
+            let .Some(raw) = patch_of([from.clone(), b.sha.clone()])? else { return .Unsure }
+            mine = .Some(read_patch(raw.view_of()))
+        }
+        let .Some(raw) = patch_of(["$sha^", sha.clone()])? else { missed = true; continue }
+        let theirs = read_patch(raw.view_of())
+        let .Some(m) = mine else { continue }
+        if m.key != theirs.key { continue }
+        match same_places(m, theirs, names, from, "$sha^")? {
+            .Some(true) => return .Found(sha)
+            .Some(false) => {}
+            .None => { missed = true }
+        }
     }
-    .None
+    if missed { .Unsure } else { .Absent }
 }
 
 priv fn called(kind: ForgeKind, c: Change) -> str {
     if kind is .GitLab { "merge request !${c.number}" } else { "pull request #${c.number}" }
 }
 
-priv fn has_commit(b: LocalBranch, sha: str) -> bool needs { Git } fails { Stopped } { is_sha(sha) && git_maybe(["merge-base", "--is-ancestor", sha.clone(), b.sha.clone()])?.is_some() }
+priv fn has_commit(tip: str, sha: str) -> bool needs { Git } fails { Stopped } { is_sha(sha) && git_maybe(["merge-base", "--is-ancestor", sha.clone(), tip.clone()])?.is_some() }
 
-priv fn judge(b: LocalBranch, kind: ForgeKind, base: str, on_base: bool, tip: Option<str>, read: bool, asked: Vec<NamedRequest>) -> BranchReport needs { Git } fails { Stopped } {
+priv fn judge(b: LocalBranch, kind: ForgeKind, base: str, on_base: bool, tip: Option<str>, read: bool, all: Requests) -> BranchReport needs { Git } fails { Stopped } {
     let mine: Vec<NamedRequest> = []
-    for r in asked {
+    for r in all.found {
         if r.branch != b.name && r.branch != b.upstream { continue }
-        // Anyone can use the same name. A request from elsewhere counts only when this branch has its commit.
-        if r.ours || r.change.head == b.sha || has_commit(b, r.change.head)? { mine.push(r.clone()) }
+        // Anyone can use the same name. A request from elsewhere counts only when this branch has its commit, and the base does not.
+        if r.ours || r.change.head == b.sha || (has_commit(b.sha, r.change.head)? && !(tip is .Some(there) && has_commit(there, r.change.head)?)) { mine.push(r.clone()) }
     }
     let holds: Vec<Reason> = []
     let proof: Vec<Reason> = []
@@ -150,21 +223,27 @@ priv fn judge(b: LocalBranch, kind: ForgeKind, base: str, on_base: bool, tip: Op
             if !r.change.merged || r.change.head == b.sha || !is_sha(r.change.head) { continue }
             let link: Option<str> = .Some(r.change.url.clone())
             let name = called(kind, r.change)
-            if has_commit(b, r.change.head)? {
+            if has_commit(b.sha, r.change.head)? {
                 let n = count(["rev-list", "--count", "${r.change.head}..${b.sha}"])?
                 holds.push(reason(.CommitsAfterMerge, "$n ${if n == 1 { "commit" } else { "commits" }} after $name was merged", link))
             } else { other.push(reason(.OtherRequest, "$name was merged at another commit", link)) }
             break
         }
     }
+    let crowded = all.crowded.contains(b.name) || all.crowded.contains(b.upstream)
+    let missing = "the patch was not compared"
     if proof.is_empty() && tip is .Some(there) {
-        if same_patch(b, there)? is .Some(sha) { proof.push(reason(.SamePatch, "the same patch is on $base, as ${sha[0..10]}", .None)) }
+        match same_patch(b, there)? {
+            .Found(sha) => proof.push(reason(.SamePatch, "the same patch is on $base, as ${sha[0..10]}", .None))
+            .Absent => { missing = "the patch is not on $base" }
+            .Unsure => { missing = "the patch could not be compared" }
+        }
     }
     if proof.is_empty() && other.is_empty() && holds.is_empty() {
-        let missing = if tip.is_some() { "the patch is not on $base" } else { "the patch was not compared" }
-        other.push(reason(.NotLanded, if read { "no request, and $missing" } else { missing }, .None))
+        other.push(reason(.NotLanded, if read && !crowded { "no matching request, and $missing" } else { missing }, .None))
     }
-    let state: Fate = if !holds.is_empty() { .Keep } else if !proof.is_empty() { .Landed } else { .Unknown }
+    if crowded { other.push(reason(.ForgeUnavailable, "too many requests use this branch name to read them all", .None)) }
+    let state: Fate = if !holds.is_empty() { .Keep } else if !proof.is_empty() && !crowded { .Landed } else { .Unknown }
     let reasons = holds
     for p in proof { reasons.push(p.clone()) }
     for o in other { reasons.push(o.clone()) }
@@ -205,7 +284,7 @@ pub fn sort_branches(s: Spot) -> Branches needs { Forge, Git } fails { Stopped }
     }
     for b in all {
         if b.name == asked.base { continue }
-        let r = judge(b, s.kind, base, on_base.contains(b.name), tip, read, asked.found)?
+        let r = judge(b, s.kind, base, on_base.contains(b.name), tip, read, asked)?
         if r.state is .Landed { if shell_word(b.name) is .Some(word) { out.next.push("git branch -D $word") } }
         out.branches.push(r)
     }

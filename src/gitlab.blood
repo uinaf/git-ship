@@ -476,10 +476,10 @@ pub fn gitlab_requests(t: Target, names: Vec<str>) -> Requests needs { Client } 
     if base.is_empty() { fail .Fatal("the project has no default branch") }
     let tip = known_sha(client_get<GlBranch>("$project/repository/branches/${encoded(base)}")?.commit.id)?
     let out = Requests { base: base.clone(), tip, found: [] }
-    gitlab_named(t, t.project, base, names, mut out.found)?
+    gitlab_named(t, t.project, base, names, mut out)?
     if p.forked_from_project is .Some(up) {
         let above = client_get<GlProject>("projects/${encoded(up.path_with_namespace)}")?
-        gitlab_named(t, up.path_with_namespace, above.default_branch.clone() ?? "", names, mut out.found)?
+        gitlab_named(t, up.path_with_namespace, above.default_branch.clone() ?? "", names, mut out)?
     }
     out
 }
@@ -487,29 +487,61 @@ pub fn gitlab_requests(t: Target, names: Vec<str>) -> Requests needs { Client } 
 const NAMES_AT_ONCE: u64 = 50
 const NAMED_PAGES: u64 = 10
 
-priv fn gitlab_named(t: Target, place: str, base: str, names: Vec<str>, mut found: Vec<NamedRequest>) needs { Client } fails { ReadError } {
+priv fn gitlab_named(t: Target, place: str, base: str, names: Vec<str>, mut out: Requests) needs { Client } fails { ReadError } {
     let at: u64 = 0
     while at < names.len() {
         let end = std.num.min(at + NAMES_AT_ONCE, names.len())
         // A default branch of a busy project has thousands of requests from forks, and git-ship never judges it.
-        let asked = std.text.join([std.json.encode(n) for n in names[at..end] if n != base], ",")
+        let some = [n.clone() for n in names[at..end] if n != base]
         at = end
-        if asked.is_empty() { continue }
-        let after = ""
-        for page in 1..=NAMED_PAGES {
-            let raw = Client.query("query($$project:ID!,$$after:String){project(fullPath:$$project){fullPath mergeRequests(sourceBranches:[$asked],first:100,after:$$after,sort:UPDATED_DESC){pageInfo{hasNextPage endCursor} nodes{iid state webUrl diffHeadSha targetBranch sourceBranch sourceProject{fullPath}}}}}", if after.is_empty() { ["project=$place"] } else { ["project=$place", "after=$after"] })?
-            let .Some(got) = decode<GlNamedAnswer>(raw)?.data.project else { fail .Denied("the forge does not show $place") }
-            for m in got.merge_requests.nodes {
-                let from = if m.source_project is .Some(s) { s.full_path.clone() } else { "" }
-                let number = std.num.parse_u64(m.iid) catch { _ => fail ReadError.Transient("the forge returned an unusable number") }
-                let change = Change { project: place.clone(), number, url: m.web_url.clone(), head: m.diff_head_sha.clone() ?? "", open: m.state == "opened" || m.state == "locked", merged: m.state == "merged" }
-                found.push(NamedRequest { branch: m.source_branch.clone(), change, base: m.target_branch.clone(), to_default: m.target_branch == base, ours: from.ascii_lower_str() == t.project.ascii_lower_str() })
+        while !some.is_empty() {
+            let found: Vec<NamedRequest> = []
+            if named_pages(t, place, base, some, mut found)? {
+                for r in found { out.found.push(r.clone()) }
+                break
             }
-            if !got.merge_requests.page_info.has_next_page { break }
-            if page == NAMED_PAGES { fail .Fatal("the forge returned too many requests for these branches") }
-            after = got.merge_requests.page_info.end_cursor.clone() ?? ""
+            // One name fills the pages. Ask again for the others.
+            let busiest = most_used(found)
+            for r in found { if r.branch == busiest { out.found.push(r.clone()) } }
+            let rest = [n.clone() for n in some if n != busiest]
+            if rest.len() == some.len() { fail .Transient("unexpected forge response") }
+            out.crowded.push(busiest)
+            some = rest
         }
     }
+}
+
+priv fn most_used(found: Vec<NamedRequest>) -> str {
+    let best = ""
+    let most: u64 = 0
+    let seen: Vec<str> = []
+    for r in found {
+        if seen.contains(r.branch) { continue }
+        seen.push(r.branch.clone())
+        let n: u64 = 0
+        for x in found { if x.branch == r.branch { n += 1 } }
+        if n > most { most = n; best = r.branch.clone() }
+    }
+    best
+}
+
+/// Whether these are all the requests from branches with these names.
+priv fn named_pages(t: Target, place: str, base: str, names: Vec<str>, mut found: Vec<NamedRequest>) -> bool needs { Client } fails { ReadError } {
+    let asked = std.text.join([std.json.encode(n) for n in names], ",")
+    let after = ""
+    for _page in 0..NAMED_PAGES {
+        let raw = Client.query("query($$project:ID!,$$after:String){project(fullPath:$$project){fullPath mergeRequests(sourceBranches:[$asked],first:100,after:$$after,sort:UPDATED_DESC){pageInfo{hasNextPage endCursor} nodes{iid state webUrl diffHeadSha targetBranch sourceBranch sourceProject{fullPath}}}}}", if after.is_empty() { ["project=$place"] } else { ["project=$place", "after=$after"] })?
+        let .Some(got) = decode<GlNamedAnswer>(raw)?.data.project else { fail .Denied("the forge does not show $place") }
+        for m in got.merge_requests.nodes {
+            let from = if m.source_project is .Some(s) { s.full_path.clone() } else { "" }
+            let number = std.num.parse_u64(m.iid) catch { _ => fail ReadError.Transient("the forge returned an unusable number") }
+            let change = Change { project: place.clone(), number, url: m.web_url.clone(), head: m.diff_head_sha.clone() ?? "", open: m.state == "opened" || m.state == "locked", merged: m.state == "merged" }
+            found.push(NamedRequest { branch: m.source_branch.clone(), change, base: m.target_branch.clone(), to_default: m.target_branch == base, ours: from.ascii_lower_str() == t.project.ascii_lower_str() })
+        }
+        if !got.merge_requests.page_info.has_next_page { return true }
+        after = got.merge_requests.page_info.end_cursor.clone() ?? ""
+    }
+    false
 }
 
 pub fn gitlab_commit(t: Target, sha: str, branch: Option<str>, viewer: str) -> Snapshot needs { Client } fails { ReadError } {
