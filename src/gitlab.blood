@@ -192,32 +192,44 @@ priv fn is_review_note(body: str) -> bool {
 
 const CHILD_LIMIT: u64 = 50
 
+priv fn hidden_jobs(pipeline: u64, link: Option<str>) -> Reason { reason(.WorkflowsHidden, "the forge did not show the jobs of pipeline $pipeline", link) }
+
+/// One pipeline, and whether a job that may fail started it.
+@derive(Copy)
+struct GlStarted { id: u64, optional: bool }
+
 /// Jobs that start other pipelines. A child pipeline can fail while its parent passes.
 priv fn children(project: str, own: Option<u64>, pipeline: u64, sha: str, mut notes: Vec<Reason>) -> Vec<Check> needs { Client } fails { ReadError } {
     let out: Vec<Check> = []
-    let queue: Vec<u64> = [pipeline]
+    let queue: Vec<GlStarted> = [GlStarted { id: pipeline, optional: false }]
     let at: u64 = 0
     while at < queue.len() {
         if at == CHILD_LIMIT { fail .Fatal("there are more child pipelines than git-ship reads") }
-        let bridges = match (try client_list<GlBridge>("$project/pipelines/${queue[at]}/bridges")) {
+        let from = queue[at]
+        at += 1
+        let bridges = match (try client_list<GlBridge>("$project/pipelines/${from.id}/bridges")) {
             .Ok(all) => all.clone()
-            .Err(.Denied(why)) => { if is_absent(why) { fail .Transient("a pipeline went away while reading") } else { fail .Denied(why.clone()) } }
+            .Err(.Denied(why)) => {
+                if is_absent(why) { fail .Transient("a pipeline went away while reading") }
+                notes.push(hidden_jobs(from.id, .None))
+                continue
+            }
             .Err(e) => fail e
         }
         for b in bridges {
             if b.status == "skipped" { continue }
-            let state = gitlab_state(b.status, b.allow_failure)
+            let optional = from.optional || b.allow_failure
+            let state = gitlab_state(b.status, optional)
             if b.downstream_pipeline is .Some(child) {
                 if child.project_id == own {
                     if child.status == "skipped" { notes.push(reason(.PipelineSkipped, "pipeline ${child.id}", b.web_url)) } else {
                         state = combine(state, gitlab_state(child.status, false))
-                        queue.push(child.id)
+                        queue.push(GlStarted { id: child.id, optional })
                     }
                 }
             }
-            out.push(Check { name: b.name.clone(), sha: sha.clone(), state, optional: b.allow_failure, url: b.web_url.clone() })
+            out.push(Check { name: b.name.clone(), sha: sha.clone(), state, optional, url: b.web_url.clone() })
         }
-        at += 1
     }
     out
 }
@@ -245,12 +257,21 @@ priv fn add_pipeline(mr: GlMerge, project: str, base: str, status: str, mut snap
             let state = gitlab_state(p.status, false)
             running = state is .Pending
             if p.status == "skipped" { snap.notes.push(reason(.PipelineSkipped, "pipeline ${p.id}", p.web_url)) } else { snap.checks.push(Check { name: "pipeline ${p.id}", sha: head.clone(), state, url: p.web_url.clone() }) }
-            for j in client_list<GlJob>("$source/pipelines/${p.id}/jobs")? {
-                if j.status == "skipped" { continue }
-                let state = gitlab_state(j.status, j.allow_failure)
-                snap.checks.push(Check { name: j.name.clone(), sha: head.clone(), state, optional: j.allow_failure, url: j.web_url.clone() })
+            match (try client_list<GlJob>("$source/pipelines/${p.id}/jobs")) {
+                .Ok(jobs) => {
+                    for j in jobs {
+                        if j.status == "skipped" { continue }
+                        let state = gitlab_state(j.status, j.allow_failure)
+                        snap.checks.push(Check { name: j.name.clone(), sha: head.clone(), state, optional: j.allow_failure, url: j.web_url.clone() })
+                    }
+                    for c in children(source, p.project_id, p.id, head, mut snap.notes)? { snap.checks.push(c.clone()) }
+                }
+                .Err(.Denied(why)) => {
+                    if is_absent(why) { fail .Transient("a pipeline went away while reading") }
+                    snap.notes.push(hidden_jobs(p.id, p.web_url))
+                }
+                .Err(e) => fail e
             }
-            for c in children(source, p.project_id, p.id, head, mut snap.notes)? { snap.checks.push(c.clone()) }
         } else {
             let old = reason(.PipelineOutdated, "pipeline ${p.id} ran for another revision", p.web_url)
             if status == "mergeable" { snap.notes.push(old) } else { snap.waits.push(old) }
@@ -436,7 +457,15 @@ pub fn gitlab_commit(t: Target, sha: str, branch: Option<str>, viewer: str) -> S
     let found: Vec<Latest> = []
     let own: Option<u64> = .None
     let skipped: Vec<u64> = []
-    for p in client_list<GlPipeline>(query)? {
+    let pipelines: Vec<GlPipeline> = match (try client_list<GlPipeline>(query)) {
+        .Ok(all) => all.clone()
+        .Err(.Denied(_)) => {
+            snap.notes.push(reason(.WorkflowsHidden, "the forge did not show the pipelines", .None))
+            []
+        }
+        .Err(e) => fail e
+    }
+    for p in pipelines {
         let source: str = p.source.clone() ?? ""
         if p.sha != sha || source == "schedule" { continue }
         if p.status == "skipped" { skipped.push(p.id) }
@@ -607,6 +636,7 @@ pub fn gitlab_evidence(t: Target, sha: str) -> Option<Vec<Check>> needs { Client
         let check = f.check.clone()
         let unused: Vec<Reason> = []
         for c in children(project, own, f.run, sha, mut unused)? { if !c.optional { check.state = combine(check.state, c.state) } }
+        for n in unused { if n.code == .WorkflowsHidden { fail .Denied("the forge did not show every job") } }
         out.push(check)
     }
     .Some(out)

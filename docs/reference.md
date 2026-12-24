@@ -145,6 +145,8 @@ Without them it only polls, and says nothing about it.
 - `uncommitted_changes` doesn't cover untracked files or submodules.
 - On GitHub it reads the first 100 requested reviewers and review decisions.
 - A follow-up named in `keep` is a reminder in the plan. `watch` doesn't wait for it.
+- If GitLab hides a pipeline's jobs, only the pipeline's own result counts, and you get
+  `workflows_hidden`.
 - On GitLab, a member removed during a watch stays trusted until it ends.
 - Linux needs glibc 2.34 or newer, such as Debian 12 or Ubuntu 22.04.
 - A classic GitHub token needs the `read:org` scope. `gh auth login` asks for it.
