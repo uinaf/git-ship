@@ -22,9 +22,9 @@ priv fn Repo.start(r: Repo, name: str, from: str, file: str, text: str) -> str n
 /// `late` puts the request on the second page.
 struct Asked { branch: str, state: str, head: str, base: str = "main", from: str = "", late: bool = false }
 
-priv fn gh_page(name: str, branch: str, all: Vec<Asked>, own: str, late: bool) -> str {
+priv fn gh_page(name: str, branch: str, all: Vec<Asked>, own: str, late: bool, endless: bool = false) -> str {
     let mine = [a.clone() for a in all if a.branch == branch]
-    let more = !late && [a.clone() for a in mine if a.late].len() > 0
+    let more = endless || !late && [a.clone() for a in mine if a.late].len() > 0
     let nodes = [j("'number': 7, 'state': '${a.state}', 'url': 'https://github.com/$name/pull/7', 'headRefOid': '${a.head}', 'baseRefName': '${a.base}', 'headRepository': {'nameWithOwner': '${if a.from.is_empty() { own } else { a.from }}'}") for a in mine if a.late == late]
     "{'pageInfo': {'hasNextPage': $more, 'endCursor': 'p2'}, 'nodes': [${std.text.join(nodes, ",")}]}"
 }
@@ -64,7 +64,7 @@ pub fn branches(mut s: Show) needs { World } fails { Wrong } {
         let r = s.repo()?
         r.run(["switch -q main"])?
         let from = r.save([("long", LINES), ("twice", "$LINES$LINES")])?
-        r.run(["branch old", "branch a;b", "branch crowded"])?
+        r.run(["branch old", "branch a;b", "branch crowded", "branch endless"])?
         let merged = r.start("merged", from, "long", "other\n")?
         let _ = r.start("squashed", from, "long", LINES.replace("12", "twelve"))?
         let _ = r.save([("extra", "x\n")])?
@@ -77,6 +77,7 @@ pub fn branches(mut s: Show) needs { World } fails { Wrong } {
         let open = r.start("open", from, "open", "x\n")?
         let _ = r.start("reused", from, "reused", "x\n")?
         let _ = r.start("twin", from, "twice", "$LINES${LINES.replace("6", "six")}")?
+        let _ = r.start("twin2", from, "twice", "$LINES${LINES.replace("7", "seven")}")?
         let named = r.start("renamed", from, "renamed", "x\n")?
         r.config("branch.renamed.remote", "origin")?
         r.config("branch.renamed.merge", "refs/heads/fix/named")?
@@ -89,13 +90,18 @@ pub fn branches(mut s: Show) needs { World } fails { Wrong } {
         let _ = r.save([("image", "\0b")])?
         let _ = r.save([("open", "x\n")])?
         let _ = r.save([("twice", "${LINES.replace("6", "six")}$LINES")])?
+        // Twelve other lines on top, so the edit in the first block is where the second one was.
+        let above = LINES.replace("\n", " above\n")
+        let _ = r.save([("twice", "$above$LINES$LINES")])?
+        let _ = r.save([("twice", "$above${LINES.replace("7", "seven")}$LINES")])?
         let _ = r.save([("reused", "x\n")])?
         let tip = r.git(["rev-parse", "HEAD"])?
         // The base comes from the forge, so an old local copy must not matter.
         r.run(["switch -q topic", "branch -f main $from"])?
-        let names = "a;b closed crowded image indent later main merged old open renamed fix/named reused squashed stacked stranger topic twin"
+        let names = "a;b closed crowded endless image indent later main merged old open renamed fix/named reused squashed stacked stranger topic twin twin2"
         let asked: Vec<Asked> = [
             Asked { branch: "crowded", state: "OPEN", head: from.clone(), late: true }
+            Asked { branch: "endless", state: "OPEN", head: A, from: "stranger/tool", late: true }
             Asked { branch: "merged", state: "MERGED", head: merged.clone() }
             Asked { branch: "closed", state: "CLOSED", head: closed }
             Asked { branch: "later", state: "MERGED", head: first, from: "me/tool" }
@@ -106,22 +112,22 @@ pub fn branches(mut s: Show) needs { World } fails { Wrong } {
             Asked { branch: "stranger", state: "OPEN", head: A, from: "stranger/tool" }
         ]
         let step = gh_named(names, gh_place("acme/tool", tip, names, asked))
-        step = with(step, "'graphql:named:acme/tool:crowded:after=p2': {'data': {'repository': {'b0': ${gh_page("acme/tool", "crowded", asked, "acme/tool", true)}}}}")
+        step = with(step, "'graphql:named:acme/tool:crowded:after=p2': {'data': {'repository': {'b0': ${gh_page("acme/tool", "crowded", asked, "acme/tool", true)}}}}, 'graphql:named:acme/tool:endless:after=p2': {'data': {'repository': {'b0': ${gh_page("acme/tool", "endless", asked, "acme/tool", true, true)}}}}")
         let got = s.sort(r, step)?
         got.sorted([
-            "a;b landed in_base", "closed unknown other_request", "crowded keep request_open in_base", "image unknown not_landed", "indent unknown not_landed", "later keep commits_after_merge", "merged landed request_merged", "old landed in_base"
-            "open keep request_open same_patch", "renamed landed request_merged", "reused landed same_patch", "squashed landed same_patch", "stacked unknown other_request", "stranger unknown not_landed", "topic keep worktree", "twin unknown not_landed"
+            "a;b landed in_base", "closed unknown other_request", "crowded keep request_open in_base", "endless unknown in_base forge_unavailable", "image unknown not_landed", "indent unknown not_landed", "later keep commits_after_merge", "merged landed request_merged", "old landed in_base"
+            "open keep request_open same_patch", "renamed landed request_merged", "reused landed same_patch", "squashed landed same_patch", "stacked unknown other_request", "stranger unknown not_landed", "topic keep worktree", "twin unknown not_landed", "twin2 unknown not_landed"
         ], "git branch -D 'a;b'\ngit branch -D merged\ngit branch -D old\ngit branch -D renamed\ngit branch -D reused\ngit branch -D squashed")?
         same("${got.get("to.branch")} ${got.get("to.sha")}", "main $tip")?
-        same(got.get("branches.5.reasons.0.detail"), "2 commits after pull request #7 was merged")?
-        same("${got.calls.len()}", "2")?
+        same(got.get("branches.6.reasons.0.detail"), "2 commits after pull request #7 was merged")?
+        same("${got.calls.len()}", "12")?
         let text = s.sort(r, step, json: false)?.out
         contains(text, "landed   merged    pull request #7 was merged at this commit\n")?
-        contains(text, "unknown  stranger  no request, and the patch is not on main\n")?
+        contains(text, "unknown  stranger  no matching request, and the patch is not on main\n")?
         // Work that landed upstream has landed, also when the fork is behind.
         let up = gh_place("up/tool", M, names, [Asked { branch: "merged", state: "MERGED", head: merged }])
         let fork = s.sort(r, gh_named(names, gh_place("acme/tool", from, names, []), "{$up}"))?
-        same("${fork.get("branches.6.state")} ${fork.get("branches.11.state")}", "landed unknown")?
+        same("${fork.get("branches.7.state")} ${fork.get("branches.12.state")}", "landed unknown")?
     }
     if s.takes("branches_say_what_was_not_checked") {
         let r = s.repo()?
@@ -161,7 +167,7 @@ pub fn branches(mut s: Show) needs { World } fails { Wrong } {
         make_dir(folder.path)?
         let got = s.sort(folder, step)?
         got.sorted(["huge unknown not_landed", "squashed landed same_patch", "topic keep worktree"], "git branch -D squashed")?
-        same(got.get("branches.0.reasons.0.detail"), "no request, and the patch could not be compared")?
+        same(got.get("branches.0.reasons.0.detail"), "no matching request, and the patch could not be compared")?
     }
     if s.takes("branches_on_gitlab") {
         let r = s.repo(GL_REPO)?

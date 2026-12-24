@@ -702,7 +702,7 @@ struct GhFromList { nodes: Vec<GhFrom>, page_info: GhFromPage }
 const MORE_PAGES: u64 = 10
 
 /// Many forks can use one name, so one page may not show the request that counts.
-priv fn more_named(place: str, name: str, first: GhFromList) -> Vec<GhFrom> needs { Client } fails { ReadError } {
+priv fn more_named(place: str, name: str, first: GhFromList, mut crowded: Vec<str>) -> Vec<GhFrom> needs { Client } fails { ReadError } {
     let out = [p.clone() for p in first.nodes]
     let page = first.page_info.clone()
     let slash = place.find("/") ?? 0
@@ -714,7 +714,7 @@ priv fn more_named(place: str, name: str, first: GhFromList) -> Vec<GhFrom> need
         for p in next.nodes { out.push(p.clone()) }
         page = next.page_info.clone()
     }
-    if page.has_next_page { fail .Fatal("the forge returned too many requests from branches called $name") }
+    if page.has_next_page { crowded.push(name.clone()) }
     out
 }
 
@@ -757,7 +757,7 @@ pub fn github_requests(t: Target, names: Vec<str>) -> Requests needs { Client } 
             for i in at..end {
                 // git-ship never judges the default branch.
                 if names[i] == out.base { continue }
-                for p in more_named(text_in(where, "nameWithOwner"), names[i], named_list(child(where, "b${i - at}"))?)? {
+                for p in more_named(text_in(where, "nameWithOwner"), names[i], named_list(child(where, "b${i - at}"))?, mut out.crowded)? {
                     let from = if p.head_repository is .Some(r) { r.name_with_owner.clone() } else { "" }
                     let change = Change { project: text_in(where, "nameWithOwner"), number: p.number, url: p.url.clone(), head: p.head_ref_oid.clone(), open: p.state == "OPEN", merged: p.state == "MERGED" }
                     out.found.push(NamedRequest { branch: names[i].clone(), change, base: p.base_ref_name.clone(), to_default: p.base_ref_name == main, ours: from == own })

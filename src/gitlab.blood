@@ -476,10 +476,10 @@ pub fn gitlab_requests(t: Target, names: Vec<str>) -> Requests needs { Client } 
     if base.is_empty() { fail .Fatal("the project has no default branch") }
     let tip = known_sha(client_get<GlBranch>("$project/repository/branches/${encoded(base)}")?.commit.id)?
     let out = Requests { base: base.clone(), tip, found: [] }
-    gitlab_named(t, t.project, base, names, mut out.found)?
+    gitlab_named(t, t.project, base, names, mut out)?
     if p.forked_from_project is .Some(up) {
         let above = client_get<GlProject>("projects/${encoded(up.path_with_namespace)}")?
-        gitlab_named(t, up.path_with_namespace, above.default_branch.clone() ?? "", names, mut out.found)?
+        gitlab_named(t, up.path_with_namespace, above.default_branch.clone() ?? "", names, mut out)?
     }
     out
 }
@@ -487,12 +487,13 @@ pub fn gitlab_requests(t: Target, names: Vec<str>) -> Requests needs { Client } 
 const NAMES_AT_ONCE: u64 = 50
 const NAMED_PAGES: u64 = 10
 
-priv fn gitlab_named(t: Target, place: str, base: str, names: Vec<str>, mut found: Vec<NamedRequest>) needs { Client } fails { ReadError } {
+priv fn gitlab_named(t: Target, place: str, base: str, names: Vec<str>, mut out: Requests) needs { Client } fails { ReadError } {
     let at: u64 = 0
     while at < names.len() {
         let end = std.num.min(at + NAMES_AT_ONCE, names.len())
         // A default branch of a busy project has thousands of requests from forks, and git-ship never judges it.
-        let asked = std.text.join([std.json.encode(n) for n in names[at..end] if n != base], ",")
+        let some = [n.clone() for n in names[at..end] if n != base]
+        let asked = std.text.join([std.json.encode(n) for n in some], ",")
         at = end
         if asked.is_empty() { continue }
         let after = ""
@@ -503,10 +504,10 @@ priv fn gitlab_named(t: Target, place: str, base: str, names: Vec<str>, mut foun
                 let from = if m.source_project is .Some(s) { s.full_path.clone() } else { "" }
                 let number = std.num.parse_u64(m.iid) catch { _ => fail ReadError.Transient("the forge returned an unusable number") }
                 let change = Change { project: place.clone(), number, url: m.web_url.clone(), head: m.diff_head_sha.clone() ?? "", open: m.state == "opened" || m.state == "locked", merged: m.state == "merged" }
-                found.push(NamedRequest { branch: m.source_branch.clone(), change, base: m.target_branch.clone(), to_default: m.target_branch == base, ours: from.ascii_lower_str() == t.project.ascii_lower_str() })
+                out.found.push(NamedRequest { branch: m.source_branch.clone(), change, base: m.target_branch.clone(), to_default: m.target_branch == base, ours: from.ascii_lower_str() == t.project.ascii_lower_str() })
             }
             if !got.merge_requests.page_info.has_next_page { break }
-            if page == NAMED_PAGES { fail .Fatal("the forge returned too many requests for these branches") }
+            if page == NAMED_PAGES { for n in some { out.crowded.push(n.clone()) } }
             after = got.merge_requests.page_info.end_cursor.clone() ?? ""
         }
     }
