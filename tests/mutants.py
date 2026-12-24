@@ -101,6 +101,9 @@ MUTANTS = [
     ("trust silence after the stream broke", "listen.blood", "            ear.open = false\n            attached = false\n", "", "silence_counts_only_while_the_stream_is_open"),
     ("poll as often with events", "watch.blood", "if ear.open { calm(s) } else { time }", "time", "silence_counts_only_while_the_stream_is_open"),
     ("trust silence without a stream", "watch.blood", "if ear.open { calm(s) } else { time }", "calm(s)", "silence_counts_only_while_the_stream_is_open"),
+    ("stop when GitLab hides the jobs", "gitlab.blood", ".Err(.Denied(_)) => { snap.notes.push(hidden_jobs(p.id, p.web_url)) }", "", "gl_hidden_jobs_are_a_note"),
+    ("hide that GitLab hides the jobs", "gitlab.blood", "{ snap.notes.push(hidden_jobs(p.id, p.web_url)) }", "{}", "gl_hidden_jobs_are_a_note"),
+    ("forget that a trigger is optional", "gitlab.blood", "from.optional || b.allow_failure", "b.allow_failure", "gl_an_optional_trigger_covers_what_it_starts"),
     ("replace a skill its user edited", "install.blood", "if state != .Absent && state != .Outdated { return state }", "", "skill_installs_without_overwriting"),
 ]
 

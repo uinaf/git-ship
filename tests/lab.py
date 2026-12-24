@@ -921,6 +921,23 @@ def gl_merge_follows_target_branch():
 
 
 @case
+def gl_hidden_jobs_are_a_note():
+    jobs, bridges = "projects/11/pipelines/70/jobs", "projects/11/pipelines/70/bridges"
+    for hidden in ({jobs: GL_DENIED}, {jobs: GL_ABSENT}, {bridges: GL_DENIED}):
+        GL.run([gl(**hidden)]).expect(0, "ready", ["workflows_hidden"])
+        GL.run([gl(pipe("failed"), merge_status="ci_must_pass", **hidden)]).expect(1, "attention")
+    done = gl(state="merged", merge_commit_sha=M, **{f"{P}/repository/commits/{M}": {"id": M, "web_url": "https://gitlab.com/c"}, f"{P}/pipelines?sha={M}&ref=main": GL_DENIED})
+    GL.run([done]).expect(0, "no_runs_observed", ["workflows_hidden"])
+
+
+@case
+def gl_an_optional_trigger_covers_what_it_starts():
+    tree = lambda optional: gl(**{"projects/11/pipelines/70/bridges": [bridge("canary", child("success", 71), optional=optional)], "projects/11/pipelines/71/bridges": [bridge("nested", child("failed", 72), "failed")], "projects/11/pipelines/72/bridges": []})
+    GL.run([tree(True)]).expect(0, "ready", ["optional_check_failed"])
+    GL.run([tree(False)]).expect(1, "attention", ["check_failed"])
+
+
+@case
 def gl_self_hosted_tokens():
     lab = Lab("glab", "gitlab.corp.example", "https://gitlab.corp.example/group/sub/tool/-/merge_requests/5/diffs?x=1#note", [MR])
     secret = {"GITLAB_TOKEN": "s"}
