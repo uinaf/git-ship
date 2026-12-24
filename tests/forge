@@ -27,7 +27,7 @@ if argv[:2] == ["config", "get"]:
         sys.exit('could not find key "user"')
     sys.exit()
 if argv[:2] == ["event", "listen"]:
-    if tool != "gh" or lab["host"] != "github.com" or argv[2:4] != ["--resource", lab["url"]] or argv[4] != "--event" or argv[6:8] != ["--follow", "--timeout"]:
+    if tool != "gh" or lab["host"] != "github.com" or argv[2] != "--resource" or not re.fullmatch(r"https://github\.com/[\w-]+/[\w-]+/pull/\d+", argv[3]) or argv[4] != "--event" or argv[6:8] != ["--follow", "--timeout"]:
         refuse("listened to something else")
     note("listened", argv[3])
     import signal, time

@@ -147,7 +147,7 @@ class Lab:
             os.mkdir(d + "/bin")
             if path:
                 os.symlink(ROOT + "/tests/forge", f"{d}/bin/{self.tool}")
-            json.dump({"known": [self.host] if known is None else known, "host": self.host, "ticks": self.ticks, "steps": steps, "url": url or self.url, "events": events}, open(d + "/lab.json", "w"))
+            json.dump({"known": [self.host] if known is None else known, "host": self.host, "ticks": self.ticks, "steps": steps, "events": events}, open(d + "/lab.json", "w"))
             argv = [BIN, cmd, *([] if url == "" else [url or self.url]), *(FAST if fast else []), *(["--json"] if js else []), *args]
             if repo:
                 argv = [BIN, "plan", *(["--json"] if js else []), *args]
@@ -1179,7 +1179,7 @@ def events_end_a_pause():
     wait, bad = (gh(pull(A, [run(conclusion=c)])) for c in (None, "FAILURE"))
     slow = ("--interval", "20s", "--timeout", "60s")
     r = GH.run([wait, wait, bad], *slow, events=[READY, sent(3)]).expect(1, "attention", ["check_failed"])
-    assert r.ms < 15000 and len(r.listened) == 1, (r.ms, r.listened)
+    assert r.ms < 15000 and r.listened == [GH.url], (r.ms, r.listened)
     r = GH.run([wait, bad], *slow, events=[READY]).expect(1, "attention", ["check_failed"])
     assert r.ms < 15000, r.ms
     GH.run([wait], *slow, events=[READY], sig=signal.SIGINT).expect(130, "interrupted", head=A)
