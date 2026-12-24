@@ -38,6 +38,7 @@ pub enum Code {
     MergeBlocked
     MergeCommits
     MergeStateComputing
+    MergeStateUnknown
     NoChecksObserved
     NoMergeAccess
     NoPushAccess

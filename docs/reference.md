@@ -84,6 +84,9 @@ blocks the merge, and the checks stayed unchanged for a minute.
   skipped pipeline is never a pass.
 - A change in a merge queue, or set to merge by itself, keeps `watch` waiting. If
   the queue drops it, you get `queue_removed`.
+- GitLab sometimes never says whether a change can merge, mostly when you aren't a
+  developer of the project. After 2 minutes `watch` stops with `merge_state_unknown`.
+  Change that with `--merge-wait`.
 - `status` can't tell "no checks" from "not started yet", so it answers `pending`.
 - `runs_passed` says nothing about whether a deployment works.
 

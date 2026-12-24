@@ -142,6 +142,7 @@ pub struct Patience {
     pub settle: u64 = 60_000_000_000
     pub appear: u64 = 120_000_000_000
     pub bots: u64 = 300_000_000_000
+    pub merge: u64 = 120_000_000_000
 }
 
 pub struct Hold {

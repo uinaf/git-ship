@@ -335,6 +335,7 @@ priv fn gh_people(mut s: Show) needs { World } fails { Wrong } {
         s.gh([gh(pull(A, [run()], "'mergeStateStatus': 'BLOCKED'"))])?.expect(1, "attention", "rules_unmet")?
         s.gh([gh(pull(A, [run()], "'mergeStateStatus': 'NEW_STATE'"))])?.expect(1, "attention", "merge_blocked")?
         s.gh([gh(pull(A, [run()], "'mergeStateStatus': 'UNKNOWN'"))], args: ["--timeout", "400ms"])?.expect(3, "timeout", "merge_state_computing")?
+        s.gh([gh(pull(A, [run()], "'mergeStateStatus': 'UNKNOWN', 'isDraft': true"))], args: ["--merge-wait", "200ms"])?.expect(1, "attention", "merge_state_unknown draft")?
     }
     if s.takes("gh_approval_must_name_the_head") {
         for (sha, code, end, codes) in [(B, 1u8, "attention", "approval_outdated"), (A, 0u8, "ready", "")] {

@@ -93,6 +93,9 @@ priv fn mutants() -> Vec<Mutant> {
         Mutant { name: "wake for a dismissed approval", file: "github.blood", old: " || p.state is .Some(\"DISMISSED\")", new: "", want: "approvals_do_not_wake" }
         Mutant { name: "answer before the forge looked for conflicts", file: "watch.blood", old: "!s.read_twice && !s.q.once", new: "false", want: "conflicts_are_told_with_a_failure" }
         Mutant { name: "let the second read miss the deadline", file: "watch.blood", old: " && now + soon < s.deadline", new: "", want: "conflicts_are_told_with_a_failure" }
+        Mutant { name: "wait for the merge state forever", file: "watch.blood", old: "now - stuck >= s.q.patience.merge", new: "false", want: "gl_merge_status" }
+        Mutant { name: "give up on the merge state while a check runs", file: "watch.blood", old: "else if !snap.blockers.contains(r) { return false }", new: "", want: "gl_merge_status" }
+        Mutant { name: "repeat an unknown merge state", file: "watch.blood", old: "&& !knows_already(mut s, told)", new: "", want: "gl_merge_status" }
         Mutant { name: "announce a known conflict again", file: "watch.blood", old: "if computing.is_empty() { forget_solved(mut s, mut next, reasons) }", new: "forget_solved(mut s, mut next, reasons)", want: "conflicts_are_told_with_a_failure" }
         Mutant { name: "remember the landed commit as the head", file: "watch.blood", old: "    if s.merged.is_some() { return }\n", new: "", want: "a_followed_merge_keeps_the_head" }
         Mutant { name: "trust a partial list of workflows", file: "github.blood", old: "if all.page_info.has_next_page { return .None }", new: "", want: "gh_partial_suites_ask_for_the_runs" }
