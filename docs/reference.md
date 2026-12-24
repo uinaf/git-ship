@@ -7,7 +7,7 @@ explains every reason code.
 
 | Exit | Outcomes |
 |---|---|
-| 0 | `ready`, `runs_passed`, `no_runs_observed`, `nothing_to_land`, or a plan with a route |
+| 0 | `ready`, `runs_passed`, `no_runs_observed`, `nothing_to_land`, a plan with a route, or a list of branches |
 | 1 | `attention`, `head_changed`, `closed`, `runs_failed`, or a `blocked` plan |
 | 2 | Usage, setup, sign-in or client error, explained on stderr |
 | 3 | `timeout`, or `pending` from `status` |
@@ -141,6 +141,25 @@ Without them it only polls, and says nothing about it.
 - Signed commits are recognised but not verified.
 - In a fork, the plan is about the fork. If the branch's request goes to the parent
   project, a note says so.
+
+## When a branch has landed
+
+`git ship branches` calls a local branch `landed` when one of these is true:
+
+| Proof | Finds |
+|---|---|
+| Every commit is on the default branch | merge commits and fast-forwards |
+| Its request was merged at exactly this commit | squash merges, also when the result was edited |
+| One commit on the default branch makes exactly the same change, spaces included | squash merges from a request under another name, or without one |
+
+- A branch that is checked out or has an open request is `keep`, whatever else is
+  true. So is one with new commits after its request was merged.
+- Without proof a branch is `unknown`.
+- The default branch is the one the forge reports now. git-ship doesn't fetch, so it
+  may ask you to.
+- If the forge doesn't answer, git-ship says so and compares with the default branch
+  as you last fetched it. That needs `origin/HEAD`, which `git clone` sets.
+- A change that landed and was reverted later still counts as landed.
 
 ## Limits
 

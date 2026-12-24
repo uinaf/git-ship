@@ -256,7 +256,7 @@ pub fn Got.get(g: Got, path: str) -> str { text_of(at(g.json, path)) }
 /// How many reads have `part` in their path.
 pub fn Got.reads(g: Got, part: str) -> u64 { [c.clone() for c in g.calls if c.contains(part)].len() }
 
-priv fn Got.clean(g: Got, code: u8) fails { Wrong } {
+pub fn Got.clean(g: Got, code: u8) fails { Wrong } {
     if !g.refused.is_empty() { fail wrong("refused: ${std.text.join(g.refused, "; ")}") }
     if !g.orphans.is_empty() { fail wrong("left ${g.orphans.len()} processes running") }
     if g.code != code { fail wrong("exit ${g.code}, want $code: ${g.out} ${g.err}") }

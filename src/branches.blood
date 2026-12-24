@@ -1,0 +1,236 @@
+namespace gitship
+
+/// A request from a branch that has one of the names git-ship asked for.
+pub struct NamedRequest {
+    pub branch: str
+    pub change: Change
+    pub base: str
+    /// It lands on the default branch of its project.
+    pub to_default: bool
+    /// It comes from the project this checkout pushes to, not from a stranger's branch with the same name.
+    pub ours: bool
+}
+
+pub struct Requests { base: str, tip: str, found: Vec<NamedRequest> }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Fate { Landed, Keep, Unknown }
+
+@derive(std.Json)
+pub struct BranchReport { name: str, sha: str, state: Fate, reasons: Vec<Reason> }
+
+@derive(std.Json)
+pub struct BranchesTo { forge: str, host: str, project: str, remote: str, branch: str, sha: str }
+
+@derive(std.Json)
+pub struct Branches {
+    pub version: u32 = 1
+    pub to: BranchesTo
+    pub branches: Vec<BranchReport> = []
+    pub notes: Vec<Reason> = []
+    /// Commands to run, in order. git-ship runs none of them.
+    pub next: Vec<str> = []
+}
+
+struct LocalBranch { name: str, sha: str, upstream: str, worktree: Option<str> = .None }
+
+priv fn short_ref(ref: str) -> str { if ref.starts_with("refs/heads/") { ref[11..ref.len()].clone() } else { "" } }
+
+priv fn local_branches() -> Vec<LocalBranch> needs { Git } fails { Stopped } {
+    let out: Vec<LocalBranch> = []
+    for line in git(["for-each-ref", "--format=%(objectname)%09%(refname)%09%(upstream:remoteref)", "refs/heads"])?.lines() {
+        let parts = line.split("\t")
+        if parts.len() < 2 { continue }
+        let upstream = if parts.len() > 2 { short_ref(parts[2].trim()) } else { "" }
+        out.push(LocalBranch { name: short_ref(parts[1]), sha: parts[0].clone(), upstream })
+    }
+    let path = ""
+    for line in (git_maybe(["worktree", "list", "--porcelain"])? ?? "").lines() {
+        if line.starts_with("worktree ") { path = line[9..line.len()].clone() }
+        if line.starts_with("branch ") {
+            let name = short_ref(line[7..line.len()])
+            for i in 0..out.len() { if out[i].name == name { out[i].worktree = .Some(path.clone()) } }
+        }
+    }
+    out
+}
+
+/// Asks Git for a patch without running a command that the checkout chose. Every byte counts, also in binary files.
+priv fn patch_args(more: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["diff-tree", "-r", "-p", "--binary", "--full-index", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-relative", "--submodule=short", "--ignore-submodules=none"]
+    for m in more { out.push(m.clone()) }
+    out
+}
+
+priv fn begins(line: [u8], text: str) -> bool {
+    if line.len < text.len() { return false }
+    for i in 0..text.len() { if line[i] != text.byte(i) { return false } }
+    true
+}
+
+/// A patch as a hash, without what depends on where it was applied: line numbers and the names of the blobs.
+pub fn patch_key(patch: [u8]) -> str {
+    let kept = std.bytes.Bytes.new()
+    let start: u64 = 0
+    for i in 0..patch.len {
+        if patch[i] != '\n' && i + 1 < patch.len { continue }
+        let line = patch[start..i + 1]
+        start = i + 1
+        if begins(line, "index ") { continue }
+        if begins(line, "@@ ") { kept.push_str("@@\n") } else { kept.push_bytes(line) }
+    }
+    std.enc.hex_str(std.crypto.sha256(kept.view_of()))
+}
+
+/// Nothing when Git can't show the patch, or when it is empty or too large to compare.
+priv fn patch_of(from: str, to: str) -> Option<str> needs { Git } fails { Stopped } {
+    match (try Git.bytes(patch_args([from.clone(), to.clone()]))) {
+        .Ok(patch) => if patch.len() == 0 { .None } else { .Some(patch_key(patch.view_of())) }
+        .Err(.TooLarge) | .Err(.Exit { .. }) => .None
+        .Err(e) => fail broken(e)
+    }
+}
+
+/// The commit on the base that makes exactly the changes this branch makes, all in one.
+priv fn same_patch(b: LocalBranch, tip: str) -> Option<str> needs { Git } fails { Stopped } {
+    let .Some(from) = git_maybe(["merge-base", tip.clone(), b.sha.clone()])? else { return .None }
+    let .Some(numbers) = git_maybe(["diff-tree", "-r", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-relative", "--ignore-submodules=none", from.clone(), b.sha.clone()])? else { return .None }
+    let first = (git_maybe(["diff-tree", "-r", "-z", "--name-only", "--no-renames", "--no-relative", "--ignore-submodules=none", from.clone(), b.sha.clone()])? ?? "").split("\0")[0].clone()
+    if numbers.is_empty() || first.is_empty() { return .None }
+    // Only a commit that touches the same files, with the same counts, is worth a closer look.
+    let history: str = match (try Git.ask(["--literal-pathspecs", "-c", "log.follow=false", "log", "--no-merges", "--no-color", "--format=commit %H", "--full-diff", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-relative", "--ignore-submodules=none", "$from..$tip", "--", first])) {
+        .Ok(text) => text.clone()
+        .Err(.TooLarge) | .Err(.Exit { .. }) => return .None
+        .Err(e) => fail broken(e)
+    }
+    let mine: Option<str> = .None
+    for part in "\n$history".split("\ncommit ") {
+        let cut = index(part, "\n") ?? continue
+        if part[cut..part.len()].trim() != numbers { continue }
+        let sha: str = part[0..cut].trim().clone()
+        if !is_sha(sha) { continue }
+        if mine is .None { mine = patch_of(from, b.sha)? }
+        if mine is .None { return .None }
+        if patch_of("$sha^", sha)? == mine { return .Some(sha) }
+    }
+    .None
+}
+
+priv fn called(kind: ForgeKind, c: Change) -> str {
+    if kind is .GitLab { "merge request !${c.number}" } else { "pull request #${c.number}" }
+}
+
+priv fn has_commit(b: LocalBranch, sha: str) -> bool needs { Git } fails { Stopped } { is_sha(sha) && git_maybe(["merge-base", "--is-ancestor", sha.clone(), b.sha.clone()])?.is_some() }
+
+priv fn judge(b: LocalBranch, kind: ForgeKind, base: str, on_base: bool, tip: Option<str>, read: bool, asked: Vec<NamedRequest>) -> BranchReport needs { Git } fails { Stopped } {
+    let mine: Vec<NamedRequest> = []
+    for r in asked {
+        if r.branch != b.name && r.branch != b.upstream { continue }
+        // Anyone can use the same name. A request from elsewhere counts only when this branch has its commit.
+        if r.ours || r.change.head == b.sha || has_commit(b, r.change.head)? { mine.push(r.clone()) }
+    }
+    let holds: Vec<Reason> = []
+    let proof: Vec<Reason> = []
+    let other: Vec<Reason> = []
+    if b.worktree is .Some(path) { holds.push(reason(.Worktree, path, .None)) }
+    if on_base { proof.push(reason(.InBase, "every commit is on $base", .None)) }
+    for r in mine {
+        let name = called(kind, r.change)
+        let link: Option<str> = .Some(r.change.url.clone())
+        let here = r.change.head == b.sha
+        if r.change.open { holds.push(reason(.RequestOpen, "$name is open", link)) }
+        if r.change.merged && here {
+            if r.to_default { proof.push(reason(.RequestMerged, "$name was merged at this commit", link)) } else { other.push(reason(.OtherRequest, "$name was merged into ${r.base}", link)) }
+        }
+        if !r.change.open && !r.change.merged && here { other.push(reason(.OtherRequest, "$name was closed without merging", link)) }
+    }
+    if proof.is_empty() {
+        for r in mine {
+            if !r.change.merged || r.change.head == b.sha || !is_sha(r.change.head) { continue }
+            let link: Option<str> = .Some(r.change.url.clone())
+            let name = called(kind, r.change)
+            if has_commit(b, r.change.head)? {
+                let n = count(["rev-list", "--count", "${r.change.head}..${b.sha}"])?
+                holds.push(reason(.CommitsAfterMerge, "$n ${if n == 1 { "commit" } else { "commits" }} after $name was merged", link))
+            } else { other.push(reason(.OtherRequest, "$name was merged at another commit", link)) }
+            break
+        }
+    }
+    if proof.is_empty() && tip is .Some(there) {
+        if same_patch(b, there)? is .Some(sha) { proof.push(reason(.SamePatch, "the same patch is on $base, as ${sha[0..10]}", .None)) }
+    }
+    if proof.is_empty() && other.is_empty() && holds.is_empty() {
+        let missing = if tip.is_some() { "the patch is not on $base" } else { "the patch was not compared" }
+        other.push(reason(.NotLanded, if read { "no request, and $missing" } else { missing }, .None))
+    }
+    let state: Fate = if !holds.is_empty() { .Keep } else if !proof.is_empty() { .Landed } else { .Unknown }
+    let reasons = holds
+    for p in proof { reasons.push(p.clone()) }
+    for o in other { reasons.push(o.clone()) }
+    BranchReport { name: b.name.clone(), sha: b.sha.clone(), state, reasons }
+}
+
+/// Which local branches have landed. Reads only.
+pub fn sort_branches(s: Spot) -> Branches needs { Forge, Git } fails { Stopped } {
+    let remote = s.d.remote.clone()
+    let all = local_branches()?
+    let names: Vec<str> = []
+    for b in all { for n in [b.name.clone(), b.upstream.clone()] { if !n.is_empty() && !names.contains(n) { names.push(n.clone()) } } }
+    let notes: Vec<Reason> = []
+    let read = true
+    let asked = match (try Forge.requests(names)) {
+        .Ok(got) => got.clone()
+        .Err(.Cancelled) => fail read_failure(.Cancelled)
+        .Err(e) => {
+            // Without the forge, what Git fetched last is still true, only older.
+            let why = read_failure(e)
+            let base = git_maybe(["rev-parse", "--abbrev-ref", "$remote/HEAD"])? ?? ""
+            let tip = git_maybe(["rev-parse", "--verify", "--quiet", "refs/remotes/$remote/HEAD^{commit}"])? ?? ""
+            if !base.starts_with("$remote/") || !is_sha(tip) { fail why }
+            read = false
+            notes.push(reason(.ForgeUnavailable, "${why.why}; requests were not checked, and $base is as you last fetched it", .None))
+            Requests { base: base[remote.len() + 1..base.len()].clone(), tip, found: [] }
+        }
+    }
+    let base = plain(asked.base, 300)
+    let out = Branches { to: BranchesTo { forge: s.kind.name(), host: s.d.host.clone(), project: s.d.project.clone(), remote: remote.clone(), branch: base.clone(), sha: asked.tip.clone() }, notes }
+    let tip: Option<str> = if git_maybe(["cat-file", "-e", "${asked.tip}^{commit}"])?.is_some() { .Some(asked.tip.clone()) } else { .None }
+    let on_base: Vec<str> = []
+    if tip is .Some(sha) {
+        for ref in git(["for-each-ref", "--merged=$sha", "--format=%(refname)", "refs/heads"])?.lines() { on_base.push(short_ref(ref)) }
+    } else {
+        out.notes.push(reason(.BaseNotFetched, "this checkout does not have the newest $base, so only requests were checked", .None))
+        if shell_word(remote) is .Some(word) { out.next.push("git fetch $word") }
+    }
+    for b in all {
+        if b.name == asked.base { continue }
+        let r = judge(b, s.kind, base, on_base.contains(b.name), tip, read, asked.found)?
+        if r.state is .Landed { if shell_word(b.name) is .Some(word) { out.next.push("git branch -D $word") } }
+        out.branches.push(r)
+    }
+    out
+}
+
+pub fn describe_branches(b: Branches) -> str {
+    let out = ""
+    let wide: u64 = 0
+    for x in b.branches { wide = std.num.max(wide, std.num.min(plain(x.name, 100).len(), 60)) }
+    if b.branches.is_empty() { out.push("no branches besides ${b.to.branch}\n") }
+    for state in [Fate.Landed, Fate.Keep, Fate.Unknown] {
+        for x in b.branches {
+            if x.state != state { continue }
+            let name = plain(x.name, 100)
+            while name.len() < wide { name.push(" ") }
+            let label = words(state)
+            while label.len() < 9 { label.push(" ") }
+            let why = [if r.code == .Worktree { "checked out in ${r.detail.clone() ?? ""}" } else { r.detail.clone() ?? words(r.code) } for r in x.reasons]
+            out.push("$label$name  ${std.text.join(why, "; ")}\n")
+        }
+    }
+    if !b.notes.is_empty() { out.push("\nnotes\n") }
+    for n in b.notes { out.push("  - ${words(n.code)}: ${n.detail.clone() ?? ""}\n") }
+    if !b.next.is_empty() { out.push("\nnext\n") }
+    for x in b.next { out.push("  $x\n") }
+    out
+}

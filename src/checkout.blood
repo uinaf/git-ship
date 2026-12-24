@@ -3,15 +3,22 @@ namespace gitship
 /// Local, offline questions to the Git checkout in the current directory.
 pub service Git {
     fn ask(args: Vec<str>) -> str fails { CallError }
+    /// The answer exactly as Git gave it.
+    fn bytes(args: Vec<str>) -> std.bytes.Bytes fails { CallError }
 }
 
 pub layer Git.Cli(env: view Vec<str>, deadline: u64, w: view std.sys.SignalWatcher): Git needs { std.sys.Process, std.sys.Clock, std.sys.Signals } {
     fn ask(args: Vec<str>) -> str fails { CallError } {
-        let all: Vec<str> = ["-c", "core.fsmonitor=false", "-c", "log.showSignature=false"]
-        for a in args { all.push(a.clone()) }
-        let out = call("git", all, env, deadline, w)?
+        let out = call("git", git_words(args), env, deadline, w)?
         std.text.from_utf8_lossy(out.view_of()).trim().clone()
     }
+    fn bytes(args: Vec<str>) -> std.bytes.Bytes fails { CallError } { call("git", git_words(args), env, deadline, w)? }
+}
+
+priv fn git_words(args: Vec<str>) -> Vec<str> {
+    let all: Vec<str> = ["-c", "core.fsmonitor=false", "-c", "log.showSignature=false"]
+    for a in args { all.push(a.clone()) }
+    all
 }
 
 pub fn git_env(entries: Vec<(str, str)>) -> Vec<str> {
@@ -33,11 +40,11 @@ pub fn broken(e: CallError) -> Stopped {
     }
 }
 
-priv fn git(args: Vec<str>) -> str needs { Git } fails { Stopped } {
+pub fn git(args: Vec<str>) -> str needs { Git } fails { Stopped } {
     Git.ask(args) catch { e => fail broken(e) }
 }
 
-priv fn git_maybe(args: Vec<str>) -> Option<str> needs { Git } fails { Stopped } {
+pub fn git_maybe(args: Vec<str>) -> Option<str> needs { Git } fails { Stopped } {
     let result = try Git.ask(args)
     match move result {
         .Ok(text) => .Some(text.clone())
@@ -192,7 +199,7 @@ pub struct Distance {
     pub unsigned: bool = false
 }
 
-priv fn count(args: Vec<str>) -> u64 needs { Git } fails { Stopped } {
+pub fn count(args: Vec<str>) -> u64 needs { Git } fails { Stopped } {
     let text = git(args)?
     std.num.parse_u64(text) catch { _ => fail Stopped { why: "git returned an unreadable count" } }
 }

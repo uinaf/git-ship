@@ -1,0 +1,154 @@
+namespace lab
+
+const LINES: str = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n"
+const GL_TOOL: str = "graphql:named:group/sub/tool"
+
+/// Commits files with this content.
+priv fn Repo.save(r: Repo, files: Vec<(str, str)>) -> str needs { World } fails { Wrong } {
+    for (name, text) in files {
+        write("${r.path}/$name", text)?
+        r.run(["add $name"])?
+    }
+    r.run(["commit -qm save"])?
+    r.git(["rev-parse", "HEAD"])?
+}
+
+/// Starts a branch and commits one file to it.
+priv fn Repo.start(r: Repo, name: str, from: str, file: str, text: str) -> str needs { World } fails { Wrong } {
+    r.run(["switch -qc $name $from"])?
+    r.save([(file.clone(), text.clone())])?
+}
+
+struct Asked { branch: str, state: str, head: str, base: str = "main", from: str = "" }
+
+/// The named requests of a GitHub project, for these branches in this order.
+priv fn gh_place(name: str, tip: str, names: str, all: Vec<Asked>, own: str = "acme/tool") -> str {
+    let out = "'nameWithOwner': '$name', 'defaultBranchRef': {'name': 'main', 'target': {'oid': '$tip'}}"
+    let list = names.split(" ")
+    for i in 0..list.len() {
+        let nodes = [j("'number': 7, 'state': '${a.state}', 'url': 'https://github.com/$name/pull/7', 'headRefOid': '${a.head}', 'baseRefName': '${a.base}', 'headRepository': {'nameWithOwner': '${if a.from.is_empty() { own } else { a.from }}'}") for a in all if a.branch == list[i]]
+        out.push(", 'b$i': {'nodes': [${std.text.join(nodes, ",")}]}")
+    }
+    out
+}
+
+priv fn gh_named(names: str, place: str, parent: str = "null") -> str { j("'graphql:named:acme/tool:${names.replace(" ", ",")}': {'data': {'repository': {$place, 'parent': $parent}}}") }
+
+priv fn gl_named(names: str, all: Vec<Asked>, next: str = "", after: str = "") -> str {
+    let nodes = [j("'iid': '5', 'state': '${a.state}', 'webUrl': '$GL_URL', 'diffHeadSha': '${a.head}', 'targetBranch': '${a.base}', 'sourceBranch': '${a.branch}', 'sourceProject': {'fullPath': '${if a.from.is_empty() { "group/sub/tool" } else { a.from.clone() }}'}") for a in all]
+    "'$GL_TOOL:${names.replace(" ", ",")}${if after.is_empty() { "" } else { ":after=$after" }}': {'data': {'project': {'fullPath': 'group/sub/tool', 'mergeRequests': {'pageInfo': {'hasNextPage': ${!next.is_empty()}, 'endCursor': ${if next.is_empty() { "null" } else { "'$next'" }}}, 'nodes': [${std.text.join(nodes, ",")}]}}}}"
+}
+
+priv fn Show.sort(mut s: Show, r: Repo, step: str, o: How = How {}) -> Got needs { World } fails { Wrong } {
+    let gitlab = step.contains("\"projects/")
+    let args = o.args.clone()
+    if s.real() { args.push("--forge"); args.push(if gitlab { "gitlab" } else { "github" }) }
+    s.go(Forge { tool: if gitlab { "glab" } else { "gh" }, host: if gitlab { "gitlab.com" } else { "github.com" }, url: "", ticks: [] }, [step.clone()], How { cmd: "branches", args, url: "-", fast: false, at: r.here(), ..o.clone() })?
+}
+
+/// Each branch with its state and codes.
+priv fn Got.sorted(g: Got, want: Vec<str>, next: str) fails { Wrong } {
+    g.clean(0)?
+    let all = at(g.json, "branches")
+    same(std.text.join(["${text_of(at(all, "$i.name"))} ${text_of(at(all, "$i.state"))} ${codes_in(at(all, "$i.reasons"))}" for i in 0..all.len()], "\n"), std.text.join(want, "\n"))?
+    same(g.next(), next)?
+}
+
+pub fn branches(mut s: Show) needs { World } fails { Wrong } {
+    if s.takes("branches_that_landed") {
+        let r = s.repo()?
+        r.run(["switch -q main"])?
+        let from = r.save([("long", LINES)])?
+        r.run(["branch old", "branch a;b"])?
+        let merged = r.start("merged", from, "long", "other\n")?
+        let _ = r.start("squashed", from, "long", LINES.replace("12", "twelve"))?
+        let _ = r.save([("extra", "x\n")])?
+        let closed = r.start("closed", from, "closed", "x\n")?
+        let _ = r.start("image", from, "image", "\0a")?
+        let _ = r.start("indent", from, "tabs", "  a\n")?
+        let first = r.start("later", from, "later", "x\n")?
+        let _ = r.save([("later", "y\n")])?
+        let _ = r.save([("later", "z\n")])?
+        let open = r.start("open", from, "open", "x\n")?
+        let named = r.start("renamed", from, "renamed", "x\n")?
+        r.config("branch.renamed.remote", "origin")?
+        r.config("branch.renamed.merge", "refs/heads/fix/named")?
+        let stacked = r.start("stacked", from, "stacked", "x\n")?
+        let _ = r.start("stranger", from, "stranger", "x\n")?
+        r.run(["switch -q main"])?
+        let _ = r.save([("long", "0\n$LINES")])?
+        let _ = r.save([("long", "0\n${LINES.replace("12", "twelve")}"), ("extra", "x\n")])?
+        let _ = r.save([("tabs", "\ta\n")])?
+        let _ = r.save([("image", "\0b")])?
+        let _ = r.save([("open", "x\n")])?
+        let tip = r.git(["rev-parse", "HEAD"])?
+        // The base comes from the forge, so an old local copy must not matter.
+        r.run(["switch -q topic", "branch -f main $from"])?
+        let names = "a;b closed image indent later main merged old open renamed fix/named squashed stacked stranger topic"
+        let step = gh_named(names, gh_place("acme/tool", tip, names, [
+            Asked { branch: "merged", state: "MERGED", head: merged.clone() }
+            Asked { branch: "closed", state: "CLOSED", head: closed }
+            Asked { branch: "later", state: "MERGED", head: first, from: "me/tool" }
+            Asked { branch: "open", state: "OPEN", head: open }
+            Asked { branch: "fix/named", state: "MERGED", head: named }
+            Asked { branch: "stacked", state: "MERGED", head: stacked, base: "merged" }
+            Asked { branch: "stranger", state: "OPEN", head: A, from: "stranger/tool" }
+        ]))
+        let got = s.sort(r, step)?
+        got.sorted([
+            "a;b landed in_base", "closed unknown other_request", "image unknown not_landed", "indent unknown not_landed", "later keep commits_after_merge", "merged landed request_merged", "old landed in_base"
+            "open keep request_open same_patch", "renamed landed request_merged", "squashed landed same_patch", "stacked unknown other_request", "stranger unknown not_landed", "topic keep worktree"
+        ], "git branch -D 'a;b'\ngit branch -D merged\ngit branch -D old\ngit branch -D renamed\ngit branch -D squashed")?
+        same("${got.get("to.branch")} ${got.get("to.sha")}", "main $tip")?
+        same(got.get("branches.4.reasons.0.detail"), "2 commits after pull request #7 was merged")?
+        same("${got.calls.len()}", "1")?
+        let text = s.sort(r, step, json: false)?.out
+        contains(text, "landed   merged    pull request #7 was merged at this commit\n")?
+        contains(text, "unknown  stranger  no request, and the patch is not on main\n")?
+        // Work that landed upstream has landed, also when the fork is behind.
+        let up = gh_place("up/tool", M, names, [Asked { branch: "merged", state: "MERGED", head: merged }])
+        let fork = s.sort(r, gh_named(names, gh_place("acme/tool", from, names, []), "{$up}"))?
+        same("${fork.get("branches.5.state")} ${fork.get("branches.9.state")}", "landed unknown")?
+    }
+    if s.takes("branches_say_what_was_not_checked") {
+        let r = s.repo()?
+        r.run(["switch -q main"])?
+        let merged = r.start("merged", r.base, "merged", "x\n")?
+        let _ = r.start("squashed", r.base, "extra", "x\n")?
+        r.run(["switch -q main"])?
+        let _ = r.save([("other", "x\n")])?
+        let tip = r.save([("extra", "x\n")])?
+        r.run(["switch -q topic"])?
+        let names = "main merged squashed topic"
+        let down = j("'graphql:named:acme/tool:${names.replace(" ", ",")}': $DENIED")
+        s.sort(r, down)?.stops()?
+        r.run(["update-ref refs/remotes/origin/main $tip", "symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main"])?
+        let got = s.sort(r, down)?
+        got.sorted(["merged unknown not_landed", "squashed landed same_patch", "topic keep worktree"], "git branch -D squashed")?
+        same(codes_in(at(got.json, "notes")), "forge_unavailable")?
+        same(got.get("branches.0.reasons.0.detail"), "the patch is not on main")?
+        let old = s.sort(r, gh_named(names, gh_place("acme/tool", M, names, [Asked { branch: "merged", state: "MERGED", head: merged }])))?
+        old.sorted(["merged landed request_merged", "squashed unknown not_landed", "topic keep worktree"], "git fetch origin\ngit branch -D merged")?
+        same(codes_in(at(old.json, "notes")), "base_not_fetched")?
+    }
+    if s.takes("branches_on_gitlab") {
+        let r = s.repo(GL_REPO)?
+        r.run(["switch -q main"])?
+        let first = r.start("later", r.base, "later", "x\n")?
+        let _ = r.save([("later", "y\n")])?
+        let merged = r.start("merged", r.base, "merged", "x\n")?
+        let open = r.start("open", r.base, "open", "x\n")?
+        let _ = r.start("squashed", r.base, "extra", "x\n")?
+        r.run(["switch -q main"])?
+        let _ = r.save([("other", "x\n")])?
+        let tip = r.save([("extra", "x\n")])?
+        r.run(["switch -q topic"])?
+        let names = "later merged open squashed topic"
+        let project = "'$P': {'id': 11, 'web_url': 'x', 'default_branch': 'main'}, '$P/repository/branches/main': {'name': 'main', 'commit': {'id': '$tip'}, 'protected': false}"
+        let one = gl_named(names, [Asked { branch: "later", state: "merged", head: first }, Asked { branch: "squashed", state: "opened", head: A, from: "stranger/tool" }], "p2")
+        let two = gl_named(names, [Asked { branch: "merged", state: "merged", head: merged }, Asked { branch: "open", state: "opened", head: open }], "", "p2")
+        let got = s.sort(r, j("$project, $one, $two"))?
+        got.sorted(["later keep commits_after_merge", "merged landed request_merged", "open keep request_open", "squashed landed same_patch", "topic keep worktree"], "git branch -D merged\ngit branch -D squashed")?
+        same(got.get("branches.1.reasons.0.detail"), "merge request !5 was merged at this commit")?
+    }
+}

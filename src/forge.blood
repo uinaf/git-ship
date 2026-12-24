@@ -15,6 +15,7 @@ pub enum Code {
     Archived
     AutoMerge
     BaseMoved
+    BaseNotFetched
     BehindBase
     BotReviewing
     ChangesNotChecked
@@ -25,11 +26,13 @@ pub enum Code {
     CheckPending
     ChecksRequired
     CommitPending
+    CommitsAfterMerge
     Conflicts
     Draft
     Feedback
     Fork
     HeadPending
+    InBase
     InMergeQueue
     LandedRevisionUnknown
     LocalBranch
@@ -44,9 +47,11 @@ pub enum Code {
     NoPushAccess
     NoQueue
     NoRequiredChecks
+    NotLanded
     NotOnForge
     OptionalCheckFailed
     OptionalCheckPending
+    OtherRequest
     OwnFeedback
     PipelineMissing
     PipelineOutdated
@@ -58,6 +63,8 @@ pub enum Code {
     QueueRemoved
     QueueRequired
     RemoteBranch
+    RequestMerged
+    RequestOpen
     RequestPreferred
     RequirementsUnknown
     ReviewFailed
@@ -67,6 +74,7 @@ pub enum Code {
     RuleNotChecked
     RulesHidden
     RulesUnmet
+    SamePatch
     Settling
     UncommittedChanges
     UnresolvedThread
@@ -231,4 +239,6 @@ pub service Forge {
     /// The open change from this branch, or a finished one that ended at exactly this commit.
     /// Without a `base`, a second open one is an error.
     fn change_from(branch: str, sha: str, base: Option<str>) -> Option<Change> fails { ReadError }
+    /// The default branch, and the requests from branches with these names.
+    fn requests(names: Vec<str>) -> Requests fails { ReadError }
 }

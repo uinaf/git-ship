@@ -36,6 +36,7 @@ Without Homebrew, take an archive from [Releases] and put `git-ship` on your
 git ship plan      # can I push this, or does it need a pull request?
 git ship watch     # wait until something needs me
 git ship status    # look once
+git ship branches  # which local branches have landed?
 ```
 
 - **`plan`** tells you how the current commit may land, which checks already
@@ -43,11 +44,13 @@ git ship status    # look once
 - **`watch`** returns when a check fails, someone comments, someone else pushes,
   or the change is ready. After the merge it follows the release and deploy runs,
   then lists the branches you can delete.
+- **`branches`** finds local branches whose work is on the default branch, squash
+  merges too, and prints the commands to delete them.
 
 `watch` finds the request for your branch. You can also give it the link to any
 pull request, merge request or commit.
 
-git-ship never pushes, merges or comments. That stays with you, and `ready` is not
+git-ship never pushes, merges, comments or deletes. That stays with you, and `ready` is not
 permission to merge.
 
 ## Teach your agent

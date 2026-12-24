@@ -8,11 +8,12 @@ const VERSION: str = "0.0.0"
 
 const USAGE: str = """
 git-ship plans how a change can land and watches it until it does.
-It never pushes, merges or comments.
+It never pushes, merges, comments or deletes.
 
   git ship plan           explain how HEAD can land, and which checks it needs
   git ship watch [url]    wait until something needs you
   git ship status [url]   read it once
+  git ship branches       list local branches, and which ones have landed
   git ship skill [agent]  print the agent skill, or show if claude, codex or opencode has it
   git ship help           print this text
   git ship version        print the version
@@ -35,15 +36,15 @@ Options for watch and status
   --bot-wait <time>    how long to wait for a requested bot review (5m)
   --merge-wait <time>  how long the forge may take to say if it can merge (2m)
 
-Options for plan
-  --base <branch>    the branch to land on (the default branch)
+Options for plan and branches
+  --base <branch>    the branch to land on (the default branch); not for branches
   --forge <kind>     github or gitlab, if gh and glab can't tell
 
 Options for skill
   --install          write the skill for that agent; your own edits stay
 
 Exit codes
-  0    ready, runs_passed, no_runs_observed, nothing_to_land, or a plan with a route
+  0    ready, runs_passed, no_runs_observed, nothing_to_land, a plan with a route, or a list of branches
   1    attention, head_changed, closed, runs_failed, or a blocked plan
   2    usage, setup or forge client error
   3    timeout, pending
@@ -205,6 +206,19 @@ pub fn parse_plan(argv: Vec<str>) -> PlanOptions fails { Usage } {
     out
 }
 
+pub fn parse_branches(argv: Vec<str>) -> PlanOptions fails { Usage } {
+    let out = PlanOptions { request: PlanRequest {}, json: false }
+    for a in split_args(argv, ["--json"], ["--remote", "--forge"])? {
+        match a.name {
+            "--json" => { out.json = true }
+            "--remote" => { out.request.remote = .Some(a.value.clone()) }
+            "--forge" => { out.request.forge = .Some(parse_kind(a.value)?) }
+            _ => fail Usage { why: "branches does not take ${a.value}" }
+        }
+    }
+    out
+}
+
 struct Site { t: Target, spot: Spot, caller: Caller }
 
 /// Finds the project that this checkout pushes to, and its client.
@@ -288,6 +302,21 @@ priv fn make_plan(q: PlanRequest, w: std.sys.SignalWatcher) -> Plan needs { std.
     }
 }
 
+priv fn list_branches(q: PlanRequest, w: std.sys.SignalWatcher) -> Branches needs { std.sys.Host } fails { Stopped } {
+    let vars = std.sys.Env.vars()
+    let deadline = std.sys.Clock.now() + PLAN_NS
+    provide { Git.Cli(git_env(vars), deadline, w) } {
+        let p = locate(q, read_settings()?, vars, deadline, w)?
+        let rules: Vec<BotRule> = []
+        provide { Client.Cli(p.caller, w) } {
+            match p.t.forge {
+                .GitHub => provide { Forge.GitHub(p.t, rules) } { sort_branches(p.spot)? }
+                .GitLab => provide { Forge.GitLab(p.t, rules) } { sort_branches(p.spot)? }
+            }
+        }
+    }
+}
+
 priv fn say<T: std.Json>(json: bool, report: T, text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out(if json { "${std.json.encode(report)}\n" } else { text })?
 }
@@ -325,6 +354,19 @@ priv fn go(argv: Vec<str>) -> u8 needs { std.sys.Host } fails { Usage, Stopped, 
                 .Ok(plan) => {
                     say(o.json, plan, describe_plan(plan))?
                     if plan.route is .Blocked { 1 } else { 0 }
+                }
+                .Err(e) => fail e
+            }
+        }
+        "branches" => {
+            let o = parse_branches(argv)?
+            let w = std.sys.Signals.open([.Int, .Term])?
+            let result = try list_branches(o.request, w)
+            w.close()?
+            match move result {
+                .Ok(found) => {
+                    say(o.json, found, describe_branches(found))?
+                    0
                 }
                 .Err(e) => fail e
             }

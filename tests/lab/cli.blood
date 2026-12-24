@@ -101,7 +101,7 @@ pub fn cli(mut s: Show) needs { World } fails { Wrong } {
     }
     if s.takes("the_fake_git_only_reads") {
         for good in ["rev-parse HEAD", "-c core.fsmonitor=false status --porcelain", "remote get-url --all origin", "config --null --get-regexp ^ship", "worktree list", "symbolic-ref --quiet --short HEAD"] { check(git_reads(good.split(" ")), good)? }
-        for bad in ["push origin main", "remote add x y", "config ship.x y", "config --get x --unset", "worktree add x", "symbolic-ref HEAD refs/heads/x", "-c alias.log=!sh commit", "fetch"] { check(!git_reads(bad.split(" ")), bad)? }
+        for bad in ["push origin main", "remote add x y", "config ship.x y", "config --get x --unset", "diff-tree --output=x HEAD", "worktree add x", "symbolic-ref HEAD refs/heads/x", "-c alias.log=!sh commit", "fetch"] { check(!git_reads(bad.split(" ")), bad)? }
     }
 }
 

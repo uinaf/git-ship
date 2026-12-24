@@ -52,7 +52,7 @@ pub fn ghp(r: Repo, b: Base = Base {}) -> str {
 priv fn found(items: Vec<str>) -> str { "'$FROM': ${list(items)}" }
 
 /// The next commands, with a line for each.
-priv fn Got.next(g: Got) -> str {
+pub fn Got.next(g: Got) -> str {
     let all = at(g.json, "next")
     std.text.join([text_of(at(all, "$i")) for i in 0..all.len()], "\n")
 }
