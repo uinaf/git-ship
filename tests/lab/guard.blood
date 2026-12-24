@@ -18,8 +18,8 @@ pub fn leaks() -> Vec<str> needs { std.sys.Host } {
     for r in lines_of("/proc/net/ipv6_route") { if !r.trim().ends_with(" lo") { out.push("network route: $r") } }
     for e in std.sys.Env.vars_bytes() {
         let key = std.text.from_utf8_lossy(e.key.view_of())
-        for w in SECRET_WORDS { if key.ascii_upper_str().contains(w) { out.push("credential in $key"); break } }
-        if key == "SSH_AUTH_SOCK" { out.push("credential in $key") }
+        for w in SECRET_WORDS { if key.ascii_upper_str().contains(w) { out.push("credential in $$${key}"); break } }
+        if key == "SSH_AUTH_SOCK" { out.push("credential in $$${key}") }
     }
     let home = std.sys.Env.var("HOME") ?? "/root"
     for f in SECRET_FILES { if exists("$home/$f") { out.push("credential file ~/$f") } }
