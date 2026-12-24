@@ -1007,7 +1007,7 @@ def skill_and_help():
     assert out("skill").stdout == open(ROOT + "/skills/git-ship/SKILL.md").read()
     for a in (["--help"], ["help"], ["-h"], ["watch", "--help"], ["plan", "-h"], ["skill", "--help"]):
         assert out(*a).returncode == 0 and "git ship watch" in out(*a).stdout, a
-    assert out().returncode == 2 and out("--version").stdout == "git-ship 0.1.3\n"
+    assert out().returncode == 2 and out("--version").stdout == "git-ship 0.2.0\n"
     for a, text in ((["watch", "--bogus"], "watch does not take --bogus"), (["watch", "--timeout=5m", "--bogus=1"], "watch does not take --bogus"), (["plan", "extra"], "plan does not take extra"), (["skill", "extra"], "want claude, codex or opencode"), (["skill", "--install"], "--install needs an agent"), (["skill", "codex", "claude"], "want one agent"), (["watch", "--timeout", "--json"], "--timeout needs a value"), (["watch", "--json=1"], "--json takes no value"), (["watch", "--timeout", "-5s"], "--timeout: want a time"), (["watch", "--settle=abc"], "--settle: want a time"), (["ship"], "unknown command ship")):
         r = out(*a)
         assert r.returncode == 2 and text in r.stderr and "git ship help" in r.stderr, (a, r.stderr)
