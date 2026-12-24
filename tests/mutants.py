@@ -90,6 +90,7 @@ MUTANTS = [
     ("let the checkout choose the forge", "settings.blood", "if out.forge.is_none() { if nearest", "if true { if nearest", "plan_knows_a_merged_request"),
     ("wake for a dismissed approval", "github.blood", ' || p.state is .Some("DISMISSED")', "", "approvals_do_not_wake"),
     ("answer before the forge looked for conflicts", "watch.blood", "!s.read_twice && !s.q.once", "false", "conflicts_are_told_with_a_failure"),
+    ("let the second read miss the deadline", "watch.blood", " && now + soon < s.deadline", "", "conflicts_are_told_with_a_failure"),
     ("announce a known conflict again", "watch.blood", "if computing.is_empty() { forget_solved(mut s, mut next, reasons) }", "forget_solved(mut s, mut next, reasons)", "conflicts_are_told_with_a_failure"),
     ("remember the landed commit as the head", "watch.blood", "    if s.merged.is_some() { return }\n", "", "a_followed_merge_keeps_the_head"),
     ("replace a skill its user edited", "install.blood", "if state != .Absent && state != .Outdated { return state }", "", "skill_installs_without_overwriting"),

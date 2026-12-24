@@ -1825,6 +1825,7 @@ def conflicts_are_told_with_a_failure():
     r = GH.run([seen("UNKNOWN")]).expect(1, "attention", ["check_failed", "merge_state_computing"])
     assert len([c for c in r.calls if c in GH.ticks]) == 2, r.calls
     GH.run([seen("UNKNOWN")], cmd="status", fast=False).expect(1, "attention", ["check_failed", "merge_state_computing"])
+    GH.run([seen("UNKNOWN")], "--interval", "30s", "--timeout", "2s").expect(1, "attention", ["check_failed", "merge_state_computing"])
     first = GH.run([seen("BLOCKED")]).expect(1, "attention", ["check_failed"])
     GH.run([seen("UNKNOWN")], "--since", first.cursor, "--timeout", "4s").expect(3, "timeout", ["check_failed"])
     both = GH.run([seen("DIRTY")]).expect(1, "attention", ["conflicts", "check_failed"])

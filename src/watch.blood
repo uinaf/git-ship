@@ -322,12 +322,13 @@ priv fn after_read(mut s: Watch, snap: Snapshot, now: u64, pause: u64) -> Next n
         }
         .Attention(reasons) => {
             let computing = [r.clone() for r in snap.waits if r.code == .MergeStateComputing]
-            let again = computing.len() > 0 && !s.read_twice && !s.q.once
+            let soon = std.num.min(s.q.interval, RETRY_WAIT_NS)
+            let again = computing.len() > 0 && !s.read_twice && !s.q.once && now + soon < s.deadline
             s.read_twice = computing.len() > 0
             if again {
                 s.last.outcome = .Pending
                 s.last.reasons = reasons.clone()
-                return .Pause(std.num.min(s.q.interval, RETRY_WAIT_NS))
+                return .Pause(soon)
             }
             if computing.is_empty() { forget_solved(mut s, mut next, reasons) }
             if !knows_already(mut s, reasons) {
