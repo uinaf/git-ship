@@ -266,7 +266,10 @@ priv fn add_pipeline(mr: GlMerge, project: str, base: str, status: str, mut snap
                     }
                     for c in children(source, p.project_id, p.id, head, mut snap.notes)? { snap.checks.push(c.clone()) }
                 }
-                .Err(.Denied(_)) => { snap.notes.push(hidden_jobs(p.id, p.web_url)) }
+                .Err(.Denied(why)) => {
+                    if is_absent(why) { fail .Transient("a pipeline went away while reading") }
+                    snap.notes.push(hidden_jobs(p.id, p.web_url))
+                }
                 .Err(e) => fail e
             }
         } else {
