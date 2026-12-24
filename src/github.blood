@@ -334,7 +334,7 @@ priv fn login(a: Option<GhActor>) -> str {
     }
 }
 
-/// An approval without words asks for nothing. Bots hide markers in HTML comments.
+/// An approval without words asks for nothing, and neither does its dismissal. Bots hide markers in HTML comments.
 priv fn is_silent(body: Option<str>) -> bool {
     let .Some(text) = body else { return false }
     let left: str = text.trim().clone()
@@ -348,7 +348,7 @@ priv fn is_silent(body: Option<str>) -> bool {
 
 priv fn add_posts(mut activity: Vec<Activity>, posts: Vec<GhPost>, pushers: Vec<str>) fails { ReadError } {
     for p in posts {
-        if p.state is .Some("PENDING") || (p.state is .Some("APPROVED") && is_silent(p.body)) { continue }
+        if p.state is .Some("PENDING") || ((p.state is .Some("APPROVED") || p.state is .Some("DISMISSED")) && is_silent(p.body)) { continue }
         let at: str = p.submitted_at.clone() ?? (p.published_at.clone() ?? "")
         if at.is_empty() { continue }
         activity.push(Activity { id: p.id.clone(), at: instant(at)?, author: login(p.author), trusted: trusted(p) || pushers.contains(login(p.author)), url: p.url.clone() })
