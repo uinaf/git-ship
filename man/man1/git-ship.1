@@ -6,12 +6,13 @@ git-ship \- plan how a change can land, and watch it until it does
 \fBgit ship plan\fR [\fIoptions\fR]
 \fBgit ship watch\fR [\fIurl\fR] [\fIoptions\fR]
 \fBgit ship status\fR [\fIurl\fR] [\fIoptions\fR]
+\fBgit ship branches\fR [\fIoptions\fR]
 \fBgit ship skill\fR [\fIagent\fR] | \fBhelp\fR | \fBversion\fR
 .fi
 .SH DESCRIPTION
 git-ship explains how a commit can land on GitHub or GitLab.
 Then it follows the pull request, merge request or commit until it needs you.
-It never pushes, merges or comments.
+It never pushes, merges, comments or deletes.
 .PP
 Without a URL, \fBwatch\fR and \fBstatus\fR find the request for the
 current branch.
@@ -25,6 +26,10 @@ Wait until something needs you.
 .TP
 \fBgit ship status\fR [\fIurl\fR]
 Read it once.
+.TP
+\fBgit ship branches\fR
+List the local branches, and say which ones have landed on the default branch.
+Print the commands that delete those.
 .TP
 \fBgit ship skill\fR [\fIagent\fR]
 Print the agent skill.
@@ -85,11 +90,12 @@ The default is 5m.
 \fB\-\-merge\-wait\fR <\fItime\fR>
 How long the forge may take to say if the change can merge, once nothing else is missing.
 The default is 2m.
-.SS Options for plan
+.SS Options for plan and branches
 .TP
 \fB\-\-base\fR <\fIbranch\fR>
 The branch to land on.
 The default is the default branch of the project.
+Not for \fBbranches\fR.
 .TP
 \fB\-\-forge\fR <\fIkind\fR>
 \fBgithub\fR or \fBgitlab\fR, if \fBgh\fR and \fBglab\fR can't tell.
@@ -100,7 +106,7 @@ It never replaces your own edits or another skill.
 .SH EXIT STATUS
 .TP
 \fB0\fR
-ready, runs_passed, no_runs_observed, nothing_to_land, or a plan with a route
+ready, runs_passed, no_runs_observed, nothing_to_land, a plan with a route, or a list of branches
 .TP
 \fB1\fR
 attention, head_changed, closed, runs_failed, or a blocked plan

@@ -131,7 +131,7 @@ pub fn client(tool: str, args: Vec<str>) -> u8 needs { std.sys.Host } fails { Wr
     if has(args, ["config", "get"]) { return setting(d, tool, args)? }
     if has(args, ["event", "listen"]) { return listen(d, tool, args)? }
     if args.len() < 4 || !has(args, ["api", "--hostname", text_of(at(d.lab, "host"))]) { return give(d, d.refuse("$tool: wrong host: ${std.text.join(args, " ")}")?, false)? }
-    if tool == "gh" && args[3] == "graphql" {
+    if args[3] == "graphql" {
         let fields: Vec<(str, str)> = []
         let i: u64 = 4
         while i + 1 < args.len() {
@@ -148,12 +148,13 @@ pub fn client(tool: str, args: Vec<str>) -> u8 needs { std.sys.Host } fails { Wr
     give(d, d.read(last)?, headers)?
 }
 
-const GIT_READS: [str; 10] = ["rev-parse", "remote", "symbolic-ref", "status", "config", "cat-file", "merge-base", "rev-list", "log", "worktree"]
+const GIT_READS: [str; 12] = ["rev-parse", "remote", "symbolic-ref", "status", "config", "cat-file", "merge-base", "rev-list", "log", "worktree", "for-each-ref", "diff-tree"]
 const CONFIG_FLAGS: [str; 6] = ["--null", "--show-scope", "--name-only", "--includes", "--get", "--get-regexp"]
 
 /// Whether these words can only read a checkout.
 pub fn git_reads(args: Vec<str>) -> bool {
-    let words = args.clone()
+    for a in args { if a.starts_with("--output") { return false } }
+    let words = [a.clone() for a in args if a != "--literal-pathspecs"]
     while words.len() >= 2 && words[0] == "-c" { words = [w.clone() for w in words[2..words.len()]] }
     if words.is_empty() || !among(GIT_READS, words[0]) { return false }
     match words[0] {

@@ -87,6 +87,16 @@ pub fn Desk.read(d: Desk, path: str) -> Answer needs { std.sys.Fs } fails { Wron
 
 pub fn Desk.query(d: Desk, query: str, fields: Vec<(str, str)>) -> Answer needs { std.sys.Fs } fails { Wrong } {
     if !query.starts_with("query(") || query.contains("mutation") { return d.refuse("not a query")? }
+    if (try query.find("sourceBranches:[")) is .Ok(from) {
+        let rest: str = query[from + 16..query.len()].clone()
+        let after = field(fields, "after")
+        return d.answer("graphql:named:${field(fields, "project")}:${rest.split("]")[0].replace("\"", "")}${if after.is_empty() { "" } else { ":after=$after" }}")?
+    }
+    if query.contains("headRefName:") {
+        let names: Vec<str> = []
+        while !field(fields, "b${names.len()}").is_empty() { names.push(field(fields, "b${names.len()}")) }
+        return d.answer("graphql:named:${field(fields, "owner")}/${field(fields, "repo")}:${std.text.join(names, ",")}")?
+    }
     let what = field(fields, "number")
     let kind = "pull"
     if what.is_empty() { what = field(fields, "queue"); kind = "queue" }

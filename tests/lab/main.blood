@@ -21,6 +21,7 @@ priv fn scenarios(mut s: Show) needs { World } fails { Wrong } {
     github(mut s)?
     gitlab(mut s)?
     plans(mut s)?
+    branches(mut s)?
     cli(mut s)?
 }
 

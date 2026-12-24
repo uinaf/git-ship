@@ -683,6 +683,63 @@ pub fn github_change_from(t: Target, branch: str, sha: str, base: Option<str>) -
     pick_change(candidates(up.full_name, query)?, sha, base)?
 }
 
+/// How many names one query asks about.
+const NAMES: u64 = 50
+const NAMED: str = "{number state url headRefOid baseRefName headRepository{nameWithOwner}}"
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct GhFrom { number: u64, state: str, url: str, head_ref_oid: str, base_ref_name: str, head_repository: Option<GhNamed> }
+
+@derive(std.Json)
+struct GhFromList { nodes: Vec<GhFrom> }
+
+priv fn child(v: std.json.Value, key: str) -> std.json.Value {
+    if v.get_view(key) is .Some(got) { got.to_owned() } else { .Null }
+}
+
+priv fn text_in(v: std.json.Value, key: str) -> str { child(v, key).as_str() ?? "" }
+
+/// Reads the default branch and the requests in as few queries as the forge allows, however many branches there are.
+pub fn github_requests(t: Target, names: Vec<str>) -> Requests needs { Client } fails { ReadError } {
+    let slash = t.project.find("/") ?? 0
+    let out = Requests { base: "", tip: "", found: [] }
+    let at: u64 = 0
+    while at < names.len() || out.base.is_empty() {
+        let end = std.num.min(at + NAMES, names.len())
+        let vars: Vec<str> = ["owner=${t.project[0..slash]}", "repo=${t.project[slash + 1..t.project.len()]}"]
+        let takes = ""
+        let asks = ""
+        for i in at..end {
+            takes.push(",$$b${i - at}:String!")
+            asks.push(" b${i - at}:pullRequests(headRefName:$$b${i - at},first:20,orderBy:{field:UPDATED_AT,direction:DESC}){nodes$NAMED}")
+            vars.push("b${i - at}=${names[i]}")
+        }
+        let place = "nameWithOwner defaultBranchRef{name target{oid}}$asks"
+        let raw = Client.query("query($$owner:String!,$$repo:String!$takes){repository(owner:$$owner,name:$$repo){$place parent{$place}}}", vars)?
+        let all = std.json.Value.parse_bytes(raw.view_of()) catch { _ => fail ReadError.Transient("unexpected forge response") }
+        let repo = child(child(all, "data"), "repository")
+        if repo.is_null() { fail .Denied("the forge does not show ${t.project}") }
+        out.base = text_in(child(repo, "defaultBranchRef"), "name")
+        out.tip = known_sha(text_in(child(child(repo, "defaultBranchRef"), "target"), "oid"))?
+        let own = text_in(repo, "nameWithOwner")
+        for where in [repo.clone(), child(repo, "parent")] {
+            if where.is_null() { continue }
+            let main = text_in(child(where, "defaultBranchRef"), "name")
+            for i in at..end {
+                let list = std.json.decode<GhFromList>(child(where, "b${i - at}").encode()) catch { _ => fail ReadError.Transient("unexpected forge response") }
+                for p in list.nodes {
+                    let from = if p.head_repository is .Some(r) { r.name_with_owner.clone() } else { "" }
+                    let change = Change { project: text_in(where, "nameWithOwner"), number: p.number, url: p.url.clone(), head: p.head_ref_oid.clone(), open: p.state == "OPEN", merged: p.state == "MERGED" }
+                    out.found.push(NamedRequest { branch: names[i].clone(), change, base: p.base_ref_name.clone(), to_default: p.base_ref_name == main, ours: from == own })
+                }
+            }
+        }
+        at = end
+    }
+    out
+}
+
 priv fn candidates(project: str, query: str) -> Vec<OpenedFrom> needs { Client } fails { ReadError } {
     let out: Vec<OpenedFrom> = []
     for p in client_list<GhPullHead>("repos/$project/$query")? {
@@ -857,5 +914,6 @@ pub layer Forge.GitHub(t: view Target, rules: view Vec<BotRule>): Forge needs { 
     fn change_from(branch: str, sha: str, base: Option<str>) -> Option<Change> fails { ReadError } { github_change_from(t, branch, sha, base)? }
     fn commit(sha: str, branch: Option<str>) -> Snapshot fails { ReadError } { github_commit(t, sha, branch)? }
     fn landing(branch: Option<str>) -> Landing fails { ReadError } { github_landing(t, branch)? }
+    fn requests(names: Vec<str>) -> Requests fails { ReadError } { github_requests(t, names)? }
     fn evidence(sha: str) -> Option<Vec<Check>> fails { ReadError } { github_evidence(t, sha)? }
 }
