@@ -27,11 +27,11 @@ jobs:
       - name: Fetch pinned packages
         run: tests/lock.sh
       - name: Check
-        run: blood check && blood lint && blood test
+        run: blood check && blood lint && blood test && cd tests/lab && blood check && blood lint
       - name: Build
-        run: blood build --dev --opt 0 -o dist/git-ship
+        run: tests/build.sh
       - name: Run against fake clients
-        run: python3 -I tests/lab.py dist/git-ship
+        run: dist/lab run dist/git-ship
 
   clients:
     strategy:
@@ -56,7 +56,7 @@ jobs:
       - name: Fetch pinned packages
         run: tests/lock.sh
       - name: Build
-        run: blood build --dev --opt 0 -o dist/git-ship
+        run: tests/build.sh
       - name: Install gh and glab
         run: |
           curl -fsSLo "$RUNNER_TEMP/gh.deb" "https://github.com/cli/cli/releases/download/v${GH_CLI_VERSION}/gh_${GH_CLI_VERSION}_linux_amd64.deb"
@@ -68,7 +68,7 @@ jobs:
       - name: Run against real clients on loopback
         run: |
           sudo sysctl -qw net.ipv4.ip_unprivileged_port_start=443
-          python3 -I tests/lab.py dist/git-ship --clients --part=${{ matrix.part }}
+          dist/lab run dist/git-ship --clients --part=${{ matrix.part }}
 
   mutants:
     strategy:
@@ -87,8 +87,10 @@ jobs:
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - name: Fetch pinned packages
         run: tests/lock.sh
+      - name: Build
+        run: tests/build.sh
       - name: Check that the tests catch known bugs
-        run: python3 -I tests/mutants.py ${{ matrix.part }}
+        run: dist/lab mutants ${{ matrix.part }}
 
   scan:
     runs-on: ubuntu-26.04

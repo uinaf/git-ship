@@ -1,0 +1,293 @@
+namespace lab
+
+bundle World = { std.sys.Fs, std.sys.Process, std.sys.Clock }
+
+const MS: u64 = 1_000_000
+/// Far below what a hang or a missed wake-up takes, and far above a slow start.
+pub const SOON: u64 = 15_000
+pub const INT: i32 = 2
+pub const TERM: i32 = 15
+
+pub struct Setup {
+    /// The git-ship under test, and this program.
+    bin: str
+    me: str
+    root: str
+    /// Where the scenarios write.
+    temp: str
+    path: str
+    /// Use the real gh and glab, against the server that has this certificate.
+    ca: Option<str> = .None
+    brief: bool = false
+}
+
+/// Goes through the scenarios: lists their names, or plays the one it wants.
+pub struct Show { setup: Setup, want: str = "", names: Vec<str> = [], ran: u64 = 0 }
+
+/// A forge client, and the reads that move a scenario on.
+pub struct Forge { tool: str, host: str, url: str, ticks: Vec<str> }
+
+/// How to run git-ship, when a scenario needs something else than a quick watch.
+pub struct How {
+    args: Vec<str> = []
+    cmd: str = "watch"
+    env: Vec<str> = []
+    /// Sent once a client hangs.
+    signal: i32 = 0
+    /// `-` gives no address.
+    url: str = ""
+    json: bool = true
+    fast: bool = true
+    /// Whether gh or glab is there.
+    path: bool = true
+    /// The forge's host, when it isn't the public one.
+    host: str = ""
+    /// Where to run it. The checkout must not change.
+    at: Option<Repo> = .None
+    /// The hosts that the client is signed in to, by default the one of the forge.
+    known: Option<Vec<str>> = .None
+    events: Vec<str> = []
+    patient: bool = true
+}
+
+pub struct Got {
+    code: u8 = 0
+    out: str = ""
+    err: str = ""
+    ms: u64 = 0
+    calls: Vec<str> = []
+    refused: Vec<str> = []
+    listened: Vec<str> = []
+    env: Vec<str> = []
+    orphans: Vec<str> = []
+    json: std.json.Value = .Null
+}
+
+pub fn Show.takes(mut s: Show, name: str) -> bool {
+    if s.want.is_empty() { s.names.push(name.clone()) }
+    s.want == name
+}
+
+/// A scenario that the real clients can't play.
+pub fn Show.fakes(mut s: Show, name: str) -> bool { !s.real() && s.takes(name) }
+
+pub fn Show.real(s: Show) -> bool { s.setup.ca.is_some() }
+
+pub fn check(ok: bool, why: str) fails { Wrong } { if !ok { fail wrong(why) } }
+
+pub fn same(got: str, want: str) fails { Wrong } { if got != want { fail wrong("got $got, want $want") } }
+
+pub fn contains(text: str, part: str) fails { Wrong } { if !text.contains(part) { fail wrong("no \"$part\" in: $text") } }
+
+pub fn write(path: str, text: str) needs { std.sys.Fs } fails { Wrong } {
+    std.sys.Fs.write(path, std.bytes.of_str(text)) catch { _ => fail wrong("cannot write $path") }
+}
+
+pub fn read(path: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    std.sys.Fs.read_text(path) catch { _ => fail wrong("cannot read $path") }
+}
+
+pub fn link(target: str, path: str) needs { std.sys.Fs } fails { Wrong } {
+    std.sys.Fs.symlink(target, path) catch { _ => fail wrong("cannot link $path") }
+}
+
+pub fn make_dir(path: str) needs { std.sys.Fs } fails { Wrong } {
+    std.sys.Fs.make_dir_all(path) catch { _ => fail wrong("cannot make $path") }
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+priv fn lines_of(path: str) -> Vec<str> needs { std.sys.Fs } { if exists(path) { [l.clone() for l in (std.sys.Fs.read_text(path) ?? "").lines()] } else { [] } }
+
+priv fn alive(pid: str) -> bool needs { World } {
+    let id = std.num.parse_u64(pid) ?? 0
+    if id == 0 || (try std.sys.Process.kill(id, 0)).is_err() { return false }
+    let ps = std.sys.command("ps")
+    ps.args = ["-o", "stat=", "-p", pid.clone()]
+    let said = try std.sys.Process.run_status(ps)
+    if said is .Ok(o) { return !o.stdout.trim().is_empty() && !o.stdout.trim().starts_with("Z") }
+    true
+}
+
+priv fn pause(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms)) }
+
+/// The settings of a quick watch.
+priv fn Show.quick(s: Show) -> Vec<str> { ["--interval", "30ms", "--settle", "90ms", "--appear", "150ms", "--bot-wait", "250ms", "--timeout", if s.setup.brief { "6s" } else { "40s" }] }
+
+/// Runs git-ship. A timeout in ms counts only if it read every step, came back for more and settled, so a slow machine gets a longer one.
+pub fn Show.go(mut s: Show, f: Forge, steps: Vec<str>, o: How = How {}) -> Got needs { World } fails { Wrong } {
+    s.ran += 1
+    let short: Option<u64> = .None
+    for i in 1..o.args.len() { if o.args[i - 1] == "--timeout" && o.args[i].ends_with("ms") { short = .Some(i) } }
+    let .Some(place) = short else { return s.once(f, steps, o, o.args)? }
+    let first = o.args[place].clone()
+    let ms = std.num.parse_u64(first[0..first.len() - 2]) ?? 0
+    let args = o.args.clone()
+    let scale: u64 = 1
+    loop {
+        args[place] = "${ms * scale}ms"
+        let got = s.once(f, steps, o, args)?
+        let reads: u64 = 0
+        for c in got.calls { if f.ticks.contains(c) { reads += 1 } }
+        if !o.patient || scale == 64 || got.code != 3 || (reads > steps.len() && !got.codes().contains("settling")) { return got }
+        scale *= 4
+    }
+}
+
+priv fn Show.once(s: Show, f: Forge, steps: Vec<str>, o: How, args: Vec<str>) -> Got needs { World } fails { Wrong } {
+    let name = "${s.want.replace("_", "-")}-${s.ran}-${std.sys.Clock.now()}"
+    let d = "${s.setup.temp}/$name"
+    make_dir("$d/bin")?
+    defer { let _ = try std.sys.Fs.remove_tree(d) }
+    let real = s.real()
+    let host = if real { "localhost" } else { f.host.clone() }
+    let known: Vec<str> = match o.known {
+        .Some(k) => k.clone()
+        .None => [f.host.clone()]
+    }
+    for step in steps { let _ = parse(step)? }
+    write("$d/lab.json", "{\"host\":${quoted(f.host)},\"known\":${std.json.encode(known)},\"ticks\":${std.json.encode(f.ticks)},\"events\":${list(o.events)},\"steps\":${list(steps).replace("@NOW", std.time.format_rfc3339(std.sys.Clock.wall()))}}")?
+    if o.path && !real { link(s.setup.me, "$d/bin/${f.tool}")? }
+    let argv: Vec<str> = [o.cmd.clone()]
+    if o.cmd != "plan" {
+        let url = if o.url.is_empty() { f.url.clone() } else { o.url.clone() }
+        if real { url = url.replace(f.host, host) }
+        if url != "-" { argv.push(url) }
+        if o.fast { for a in s.quick() { argv.push(a.clone()) } }
+    }
+    if o.json { argv.push("--json") }
+    for a in args { argv.push(a.clone()) }
+    let before: Vec<(str, str)> = []
+    let cwd = d.clone()
+    if o.at is .Some(r) {
+        link(s.setup.me, "$d/bin/git")?
+        before = r.state()?
+        cwd = r.path.clone()
+        for (key, value) in r.own { let _ = r.git(["config", "-f", "$d/.gitconfig", "--add", key.clone(), value.clone()])? }
+    }
+    let command = std.sys.command(s.setup.bin)
+    command.args = argv
+    command.cwd = cwd
+    let env: Vec<str> = ["PATH=$d/bin:${if o.path || real { s.setup.path.clone() } else { "" }}", "HOME=$d", "LAB_DIR=$d", "GIT_CONFIG_NOSYSTEM=1"]
+    if s.setup.ca is .Some(ca) { for e in ["GH_HOST=$host", "GH_ENTERPRISE_TOKEN=s3cret-$name", "GITLAB_HOST=$host", "GITLAB_TOKEN=s3cret-$name", "SSL_CERT_FILE=$ca"] { env.push(e.clone()) } }
+    for e in o.env { env.push(e.clone()) }
+    command.env = .Some(env)
+    let got = Got {}
+    watch_over(mut got, command, "$d/hanging", o.signal)?
+    got.calls = lines_of("$d/calls")
+    got.refused = lines_of("$d/refused")
+    got.listened = lines_of("$d/listened")
+    got.env = lines_of("$d/env")
+    let left = lines_of("$d/pids")
+    for _i in 0..100 {
+        left = [p.clone() for p in left if alive(p)]
+        if left.is_empty() { break }
+        pause(50)
+    }
+    for p in left { let _ = try std.sys.Process.kill(std.num.parse_u64(p) ?? 0, 9) }
+    got.orphans = left
+    if o.json && !got.out.trim().is_empty() { got.json = parse(got.out)? }
+    if o.at is .Some(r) { if r.state()? != before { fail wrong("git-ship changed the checkout") } }
+    got
+}
+
+priv fn watch_over(mut got: Got, command: std.sys.Command, hanging: str, signal: i32) needs { World } fails { Wrong } {
+    let start = std.sys.Clock.now()
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let options = std.sys.SpawnOptions { stdin: .Null, ..std.sys.SpawnOptions.piped() }
+    let child = std.sys.spawn_io(command, options) catch { _ => fail wrong("cannot start ${command.program}") }
+    let sent = signal == 0
+    let open = true
+    let end: Option<std.sys.Exit> = .None
+    while end.is_none() || open {
+        let now = std.sys.Clock.now()
+        if now - start > 90_000 * MS { break }
+        if !sent && (exists(hanging) || now - start > 10_000 * MS) {
+            sent = true
+            start = now
+            let _ = try std.sys.Process.kill(child.pid().to_u64(), signal)
+        }
+        if open {
+            match (try child.read_stdout_within(mut out, 10 * MS)) {
+                .Ok(n) => { open = n > 0 }
+                .Err(e) => { if !(e.kind is .TimedOut) { open = false } }
+            }
+        } else { let _ = try child.wait_within(10 * MS) }
+        let _ = try child.read_stderr_within(mut err, 0)
+        if (try child.try_wait()) is .Ok(done) { end = done }
+    }
+    got.ms = (std.sys.Clock.now() - start) / MS
+    let _ = try child.read_stderr_within(mut err, 0)
+    // To abort also stops what git-ship left behind, and hides it.
+    if end.is_some() { let _ = try child.wait() } else { child.abort() }
+    got.out = std.text.from_utf8_lossy(out.view_of())
+    got.err = std.text.from_utf8_lossy(err.view_of())
+    match end {
+        .Some(.Code(code)) => { got.code = code }
+        .Some(_) => fail wrong("git-ship was killed: ${got.err}")
+        .None => fail wrong("git-ship hangs: ${got.err}")
+    }
+}
+
+/// The codes of the reasons, with spaces between.
+pub fn Got.codes(g: Got) -> str { codes_in(at(g.json, "reasons")) }
+
+pub fn codes_in(v: std.json.Value) -> str { std.text.join([text_of(at(v, "$i.code")) for i in 0..v.len()], " ") }
+
+pub fn Got.cursor(g: Got) -> str { text_of(at(g.json, "cursor")) }
+
+/// The value at a path in the report, as text.
+pub fn Got.get(g: Got, path: str) -> str { text_of(at(g.json, path)) }
+
+/// How many reads have `part` in their path.
+pub fn Got.reads(g: Got, part: str) -> u64 { [c.clone() for c in g.calls if c.contains(part)].len() }
+
+priv fn Got.clean(g: Got, code: u8) fails { Wrong } {
+    if !g.refused.is_empty() { fail wrong("refused: ${std.text.join(g.refused, "; ")}") }
+    if !g.orphans.is_empty() { fail wrong("left ${g.orphans.len()} processes running") }
+    if g.code != code { fail wrong("exit ${g.code}, want $code: ${g.out} ${g.err}") }
+    if g.err.contains("panic") || g.err.contains("trap") { fail wrong(g.err) }
+}
+
+/// Exit 2: nothing on stdout and an explanation on stderr.
+pub fn Got.stops(g: Got, text: str = "") fails { Wrong } {
+    g.clean(2)?
+    if !g.out.is_empty() || g.err.trim().is_empty() { fail wrong("want only stderr: ${g.out} ${g.err}") }
+    contains(g.err, text)?
+}
+
+/// The end of a watch. `codes` are the reasons in order, or `*` for any. `fields` are more of the report, as for `j`.
+pub fn Got.expect(g: Got, code: u8, outcome: str, codes: str = "*", fields: str = "") fails { Wrong } {
+    g.clean(code)?
+    if g.get("version") != "1" || g.get("outcome") != outcome { fail wrong("want $outcome: ${g.out}") }
+    if codes != "*" && g.codes() != codes { fail wrong("reasons [${g.codes()}], want [$codes]") }
+    if parse(j(fields))? is .Object { keys, values } {
+        for i in 0..keys.len() { if at(g.json, keys[i]) != values[i] { fail wrong("${keys[i]} is ${g.get(keys[i])}, want ${values[i].encode()}") } }
+    }
+}
+
+/// The answer of a plan. `whys` are the reasons against a route, as `direct: base_moved checks_required`, or `notes: fork`.
+pub fn Got.plans(g: Got, code: u8, route: str, whys: Vec<str> = []) fails { Wrong } {
+    g.clean(code)?
+    if g.get("route") != route { fail wrong("want $route: ${g.out} ${g.err}") }
+    for w in whys {
+        let parts = w.split(":")
+        let have = g.against(parts[0])?
+        if have != parts[1].trim() { fail wrong("${parts[0]} has [$have], want [${parts[1].trim()}]") }
+    }
+}
+
+pub fn Got.against(g: Got, route: str) -> str fails { Wrong } {
+    if route == "notes" { return codes_in(at(g.json, "notes")) }
+    let all = at(g.json, "routes")
+    for i in 0..all.len() { if text_of(at(all, "$i.route")) == route { return codes_in(at(all, "$i.reasons")) } }
+    fail wrong("no route $route")
+}
+
+/// What to do about a check in a plan, as `action: why`.
+pub fn Got.advice(g: Got, name: str) -> str {
+    let all = at(g.json, "checks")
+    for i in 0..all.len() { if text_of(at(all, "$i.check")) == name { return "${text_of(at(all, "$i.action"))}: ${text_of(at(all, "$i.why"))}" } }
+    "none"
+}

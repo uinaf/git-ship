@@ -1,0 +1,76 @@
+namespace lab
+
+/// A real checkout: `base` is on main, and `head` is one commit ahead on topic.
+pub struct Repo {
+    path: str
+    env_path: str
+    base: str = ""
+    head: str = ""
+    /// Settings for the user's own config, not for the checkout.
+    own: Vec<(str, str)> = []
+}
+
+pub fn Show.repo(mut s: Show, url: str = "https://github.com/acme/tool.git") -> Repo needs { World } fails { Wrong } {
+    let r = Repo { path: "${s.setup.temp}/repo-${s.want.replace("_", "-")}-${std.sys.Clock.now()}", env_path: s.setup.path.clone() }
+    make_dir(r.path)?
+    let remote = if s.real() { url.replace("github.com", "localhost").replace("gitlab.com", "localhost") } else { url.clone() }
+    let _ = r.git(["init", "-q", "-b", "main"])?
+    let _ = r.git(["remote", "add", "origin", remote])?
+    r.base = r.commit("one")?
+    let _ = r.git(["switch", "-qc", "topic"])?
+    r.head = r.commit("two")?
+    r
+}
+
+pub fn Repo.try_git(r: Repo, args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { Wrong } {
+    let command = std.sys.command("git")
+    // Git would tidy up in the background, during a scenario.
+    command.args = ["-c", "maintenance.auto=false", "-c", "gc.auto=0"]
+    for a in args { command.args.push(a.clone()) }
+    command.cwd = r.path.clone()
+    command.env = .Some(["PATH=${r.env_path}", "HOME=${r.path}", "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=lab", "GIT_COMMITTER_NAME=lab", "GIT_AUTHOR_EMAIL=lab@example.invalid", "GIT_COMMITTER_EMAIL=lab@example.invalid"])
+    std.sys.Process.run_status(command) catch { _ => fail wrong("cannot run git") }
+}
+
+pub fn Repo.git(r: Repo, args: Vec<str>) -> str needs { std.sys.Process } fails { Wrong } {
+    let got = r.try_git(args)?
+    if got.status != .Code(0) { fail wrong("git ${std.text.join(args, " ")}: ${got.stderr}") }
+    got.stdout.trim().clone()
+}
+
+/// Runs git commands whose words have no spaces, and ignores what they say.
+pub fn Repo.run(r: Repo, lines: Vec<str>) needs { std.sys.Process } fails { Wrong } { for l in lines { let _ = r.git(l.split(" "))? } }
+
+pub fn Repo.mine(mut r: Repo, key: str, value: str) { r.own.push((key.clone(), value.clone())) }
+
+pub fn Repo.config(r: Repo, key: str, value: str) needs { std.sys.Process } fails { Wrong } { let _ = r.git(["config", key.clone(), value.clone()])? }
+
+pub fn Repo.commit(r: Repo, text: str) -> str needs { World } fails { Wrong } {
+    append("${r.path}/file", "$text\n")?
+    r.run(["add file"])?
+    let _ = r.git(["commit", "-qm", text.clone()])?
+    r.git(["rev-parse", "HEAD"])?
+}
+
+/// Every file with its content.
+pub fn Repo.state(r: Repo) -> Vec<(str, str)> needs { std.sys.Fs } fails { Wrong } {
+    let out: Vec<(str, str)> = []
+    let dirs: Vec<str> = [r.path.clone()]
+    let i: u64 = 0
+    while i < dirs.len() {
+        let dir = dirs[i].clone()
+        i += 1
+        for e in std.sys.Fs.list(dir) catch { _ => fail wrong("cannot list $dir") } {
+            let path = "$dir/${e.name}"
+            if e.kind is .Dir { dirs.push(path) } else {
+                let bytes = std.sys.Fs.read(path) catch { _ => fail wrong("cannot read $path") }
+                out.push((path, sha256(bytes.view_of())))
+            }
+        }
+    }
+    out
+}
+
+pub fn sha256(bytes: [u8]) -> str { std.enc.hex_str(std.crypto.sha256(bytes)) }
+
+pub fn Repo.here(r: Repo) -> Option<Repo> { .Some(r.clone()) }

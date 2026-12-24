@@ -1,0 +1,29 @@
+namespace lab
+
+const SECRET_FILES: [str; 9] = [".netrc", ".git-credentials", ".config/git/credentials", ".config/gh/hosts.yml", ".config/glab-cli/config.yml", ".ssh", ".aws", ".docker/config.json", ".npmrc"]
+const SECRET_WORDS: [str; 5] = ["TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "API_KEY"]
+const SOCKETS: [str; 3] = ["/var/run/docker.sock", "/run/docker.sock", "/run/containerd/containerd.sock"]
+
+/// Every way that a test could reach a real forge from this machine.
+pub fn leaks() -> Vec<str> needs { std.sys.Host } {
+    let out: Vec<str> = []
+    let net = lines_of("/proc/net/dev")
+    if net.is_empty() { out.push("cannot read the network state; this needs Linux") }
+    for i in 2..std.num.max(net.len(), 2) {
+        let name = net[i].split(":")[0].trim().clone()
+        if name != "lo" { out.push("network interface $name") }
+    }
+    let routes = lines_of("/proc/net/route")
+    for i in 1..std.num.max(routes.len(), 1) { if !routes[i].starts_with("lo\t") { out.push("network route: ${routes[i]}") } }
+    for r in lines_of("/proc/net/ipv6_route") { if !r.trim().ends_with(" lo") { out.push("network route: $r") } }
+    for e in std.sys.Env.vars_bytes() {
+        let key = std.text.from_utf8_lossy(e.key.view_of())
+        for w in SECRET_WORDS { if key.ascii_upper_str().contains(w) { out.push("credential in $key"); break } }
+        if key == "SSH_AUTH_SOCK" { out.push("credential in $key") }
+    }
+    let home = std.sys.Env.var("HOME") ?? "/root"
+    for f in SECRET_FILES { if exists("$home/$f") { out.push("credential file ~/$f") } }
+    for s in SOCKETS { if exists(s) { out.push("container socket $s") } }
+    for l in lines_of("/proc/self/status") { if l.starts_with("Uid:") && l.replace("\t", " ").contains(" 0 ") { out.push("running as root") } }
+    out
+}

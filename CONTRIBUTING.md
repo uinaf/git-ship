@@ -5,12 +5,12 @@ You need Clang 19 or newer and [mise](https://mise.jdx.dev), which installs
 
 ```sh
 mise trust && mise install
-tests/lock.sh                                     # fetch Blood's own packages
+tests/lock.sh                           # fetch Blood's own packages
 blood check && blood test
-blood build -o dist/git-ship
-python3 -I tests/lab.py dist/git-ship             # fake gh and glab
-python3 -I tests/lab.py dist/git-ship --clients   # real ones, Linux, binds port 443
-python3 -I tests/mutants.py                       # the tests must catch each bug
+tests/build.sh                          # dist/git-ship, and dist/lab with the scenarios
+dist/lab run dist/git-ship              # fake gh and glab
+dist/lab run dist/git-ship --clients    # real ones, Linux, binds port 443
+dist/lab mutants                        # the scenarios must catch each bug
 ```
 
 No test needs an account or the network. To prove a checkout from scratch, run

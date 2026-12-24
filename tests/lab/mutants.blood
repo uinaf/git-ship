@@ -1,0 +1,175 @@
+namespace lab
+
+/// A bug to put in git-ship: `old` becomes `new` in one source file, and the scenario `want` must fail.
+struct Mutant { name: str, file: str, old: str, new: str, want: str }
+
+priv fn mutants() -> Vec<Mutant> {
+    [
+        Mutant { name: "ignore the check's SHA on GitLab", file: "gitlab.blood", old: "ours = made.parent_ids.contains(head)", new: "ours = true", want: "gl_later_commit_is_not_a_merged_result" }
+        Mutant { name: "take any later commit for a merged result", file: "gitlab.blood", old: "if !ours && (place == \"$${merged}merge\" || place == \"$${merged}train\") {", new: "if !ours {", want: "gl_later_commit_is_not_a_merged_result" }
+        Mutant { name: "pass hidden reviewers", file: "gitlab.blood", old: "if asked { snap.blockers.push(hidden) }", new: "if asked { snap.notes.push(hidden) }", want: "gl_hidden_reviewers_hold_ready" }
+        Mutant { name: "hide a skipped child", file: "gitlab.blood", old: "if child.status == \"skipped\" { notes.push(reason(.PipelineSkipped, \"pipeline $${child.id}\", b.web_url)) }", new: "if child.status == \"skipped\" {}", want: "gl_skipped_child_is_told" }
+        Mutant { name: "lose late comments", file: "cursor.blood", old: "900_000_000_000", new: "60_000_000_000", want: "late_comments_are_not_lost" }
+        Mutant { name: "lose the place while a push is on its way", file: "watch.blood", old: "            s.last.cursor = .Some(encode_cursor(s.q.target, Memory { head: want, awaited: true, told, ..m.clone() }))", new: "", want: "waiting_for_a_push_keeps_a_cursor" }
+        Mutant { name: "report another head's merge as yours", file: "watch.blood", old: "if s.q.head.is_some() && s.q.head != .Some(snap.head.clone()) {", new: "if false {", want: "gh_merge_of_another_head_is_not_yours" }
+        Mutant { name: "hide a blocker that the old head had too", file: "watch.blood", old: "if m.head == want { m.told.clone() } else { [] }", new: "m.told.clone()", want: "waiting_for_a_push_keeps_a_cursor" }
+        Mutant { name: "forget which push a cursor waits for", file: "watch.blood", old: "if m.awaited && head is .None {", new: "if false {", want: "waiting_for_a_push_keeps_a_cursor" }
+        Mutant { name: "print a raw usage error", file: "main.blood", old: "$${plain(why, 400)} (see", new: "$$why (see", want: "usage_errors_are_plain" }
+        Mutant { name: "ignore a check named only by context", file: "github.blood", old: "if !pins.contains(name) {", new: "if false {", want: "gh_partial_check_rules_count" }
+        Mutant { name: "call an undated pass recent", file: "plan.blood", old: "if f.landing.dated && c.at is .None {", new: "if false {", want: "plan_undated_pass_is_not_recent" }
+        Mutant { name: "hide a failed follow-up behind its twin", file: "plan.blood", old: "if told.contains(\"$$word $${c.name}\") {", new: "if named.contains(c.name) {", want: "plan_keeps_work_after_landing" }
+        Mutant { name: "miss a moved head", file: "decide.blood", old: "if m.head != snap.head { return", new: "if false { return", want: "gh_late_pass_on_old_head_never_readies_new_head" }
+        Mutant { name: "ignore the expected head", file: "watch.blood", old: ".Some(want) => snap.life is .Open && snap.head != want", new: ".Some(_) => false", want: "gh_expected_head" }
+        Mutant { name: "accept any app", file: "decide.blood", old: "=> want == got", new: "=> want == got || true", want: "gh_wrong_app_does_not_count" }
+        Mutant { name: "trust hidden rules", file: "decide.blood", old: "if snap.required is .None { blockers", new: "if false { blockers", want: "gh_hidden_rules_are_unknown" }
+        Mutant { name: "swallow feedback on push", file: "watch.blood", old: ".Some(encode_cursor(s.q.target, Memory { head: snap.head.clone(), told: [], ..m.clone() }))", new: ".Some(encode_cursor(s.q.target, next))", want: "gh_push_does_not_swallow_feedback" }
+        Mutant { name: "wake for strangers", file: "decide.blood", old: "else { a.trusted })]", new: "else { true })]", want: "gh_outsider_never_wakes" }
+        Mutant { name: "skip settling", file: "decide.blood", old: "quiet < p.settle || ", new: "", want: "gh_ready" }
+        Mutant { name: "leave the process group", file: "process.blood", old: "{ stdin: .Null,", new: "{ stdin: .Null, own_group: false,", want: "gh_interrupt_keeps_cursor" }
+        Mutant { name: "talk to any host in a link", file: "client.blood", old: "if !known { fail Stopped", new: "if false { fail Stopped", want: "a_link_never_reaches_a_new_host" }
+        Mutant { name: "run a command the checkout chose", file: "settings.blood", old: "nearest(all, \"command\", host, project, true)", new: "nearest(all, \"command\", host, project, false)", want: "custom_command" }
+        Mutant { name: "run a filter the checkout chose", file: "checkout.blood", old: "if !is_own(line.split(\"\\t\")[0]) { return .None }", new: "", want: "plan_checkout_states" }
+        Mutant { name: "let the checkout silence a bot", file: "settings.blood", old: "if !s.own || !s.place.starts_with(\"bot.\")", new: "if !s.place.starts_with(\"bot.\")", want: "gh_bot_rules" }
+        Mutant { name: "let the checkout allow a push", file: "settings.blood", old: "for own in [true, false] {", new: "for own in [false] {", want: "plan_preferences_only_tighten" }
+        Mutant { name: "trust the landed SHA", file: "gitlab.blood", old: ".Some(known_sha(landed)?)", new: ".Some(landed)", want: "gl_hostile_shas" }
+        Mutant { name: "offer a fork's branch for deletion", file: "github.blood", old: "{ ours && o.oid == r.head }", new: "{ o.oid == r.head }", want: "leftovers_after_a_merge" }
+        Mutant { name: "accept a foreign cursor", file: "cursor.blood", old: " || wire.target != t.key()", new: "", want: "cursors_are_scoped" }
+        Mutant { name: "read one page", file: "client.blood", old: "if !more { return all }", new: "return all", want: "gl_long_lists" }
+        Mutant { name: "count triage runs as landing runs", file: "github.blood", old: "if landed { from_landing(r, branch) }", new: "if landed { true }", want: "gh_merge_follows_landed_commit" }
+        Mutant { name: "push past hidden protection", file: "github.blood", old: "        .Err(.Denied(_)) => { out.barriers.push(reason(.ProtectionHidden, \"the forge did not show how the branch is protected\", .None)) }", new: "        .Err(.Denied(_)) => {}", want: "plan_hidden_protection_never_allows_a_push" }
+        Mutant { name: "push past hidden rules", file: "github.blood", old: "        .Err(.Denied(_)) => { out.barriers.push(reason(.RulesHidden, \"the forge did not show the branch rules\", .None)) }", new: "        .Err(.Denied(_)) => { out.required = .Some([]) }", want: "plan_hidden_protection_never_allows_a_push" }
+        Mutant { name: "push through an unknown rule", file: "github.blood", old: "other => { out.barriers.push(reason(.RuleNotChecked, other, .None)) }", new: "_ => {}", want: "plan_ignores_an_admin_bypass" }
+        Mutant { name: "push over a moved base", file: "plan.blood", old: "if !f.distance.fast_forward {", new: "if false {", want: "plan_moved_base" }
+        Mutant { name: "guess an ambiguous remote", file: "checkout.blood", old: "if before.host != d.host || before.project != d.project { fail unsure }", new: "", want: "plan_ambiguous_remote" }
+        Mutant { name: "reuse a check from another app", file: "plan.blood", old: ".Some(got) => got == want", new: ".Some(_) => true", want: "plan_verified_fast_forward" }
+        Mutant { name: "reuse a check because the files match", file: "plan.blood", old: "if result(rule, old.checks, old.sha) is .Some(c) {", new: "if result(rule, old.checks, old.sha) is .Some(c) {\n            out.action = .Reuse", want: "plan_same_files_are_not_proof" }
+        Mutant { name: "reuse a check the queue repeats", file: "plan.blood", old: "if f.landing.retests {", new: "if false {", want: "plan_queue_retests" }
+        Mutant { name: "ignore the GitLab push rule", file: "gitlab.blood", old: "if !granted {", new: "if false {", want: "plan_gitlab_routes" }
+        Mutant { name: "ignore hidden GitLab push rules", file: "gitlab.blood", old: "if !absent {", new: "if false {", want: "plan_gitlab_push_rules" }
+        Mutant { name: "wake for silenced bots", file: "decide.blood", old: "if !a.quiet && is_news(m, a)", new: "if is_news(m, a)", want: "gh_bot_rules" }
+        Mutant { name: "forget an edited bot comment", file: "cursor.blood", old: "for a in snap.activity { if !a.quiet && a.at + OVERLAP_NS", new: "for a in snap.activity { if a.at + OVERLAP_NS", want: "gh_bot_rules" }
+        Mutant { name: "call a queued change ready", file: "github.blood", old: "if p.is_in_merge_queue ?? false {", new: "if false {", want: "gh_queue_and_auto_merge" }
+        Mutant { name: "offer to delete unmerged work", file: "checkout.blood", old: "?? \"\") != change.head {", new: "?? \"\") == \"\" {", want: "leftovers_after_a_merge" }
+        Mutant { name: "miss workflows that wait for approval", file: "decide.blood", old: "for u in snap.urgent { failed.push(u.clone()) }", new: "", want: "gh_workflow_waits_for_approval" }
+        Mutant { name: "pass a skipped pipeline", file: "gitlab.blood", old: "if p.status == \"skipped\" { snap.notes", new: "if false { snap.notes", want: "gl_skipped_pipeline_is_not_a_pass" }
+        Mutant { name: "ignore push rulesets", file: "github.blood", old: "if s.target == \"push\" && ", new: "if false && ", want: "plan_hidden_protection_never_allows_a_push" }
+        Mutant { name: "hide one of two same-named checks", file: "forge.blood", old: "f.key != next.key || f.run == next.run", new: "f.key != next.key", want: "gh_same_name_in_one_run_is_not_a_rerun" }
+        Mutant { name: "hide a conflict behind a missing check", file: "github.blood", old: "snap.urgent.push(reason(.Conflicts", new: "snap.blockers.push(reason(.Conflicts", want: "gh_conflict_wakes_at_once" }
+        Mutant { name: "drop a comment made before the merge", file: "watch.blood", old: "s.news = feedback(m, snap, s.q.own)", new: "", want: "feedback_survives_the_end" }
+        Mutant { name: "reuse an old check", file: "plan.blood", old: "if age > REUSE_NS {", new: "if false {", want: "plan_verified_fast_forward" }
+        Mutant { name: "forget why the queue let go", file: "github.blood", old: "if last.kind == \"RemovedFromMergeQueueEvent\"", new: "if false", want: "gh_removed_from_the_queue" }
+        Mutant { name: "miss a failed child pipeline", file: "gitlab.blood", old: "state = combine(state, gitlab_state(child.status, false))", new: "", want: "gl_child_pipelines" }
+        Mutant { name: "push past GitLab approvals", file: "gitlab.blood", old: "if here && r.approvals_required > 0 {", new: "if false {", want: "plan_gitlab_push_rules" }
+        Mutant { name: "queue without the right to merge", file: "plan.blood", old: "if f.landing.queue && !f.landing.can_merge {", new: "if false {", want: "plan_queue_retests" }
+        Mutant { name: "read comments as old while the head lags", file: "watch.blood", old: "        start_memory(mut s, snap)?\n        if s.memory", new: "        if s.memory", want: "gh_expected_head" }
+        Mutant { name: "repeat what the last report said", file: "watch.blood", old: "if !told.contains(f) { return false }", new: "return false", want: "resume_waits_for_news" }
+        Mutant { name: "stay quiet about a new blocker", file: "watch.blood", old: "if !told.contains(f) { return false }", new: "", want: "resume_waits_for_news" }
+        Mutant { name: "stay quiet when a check fails again", file: "watch.blood", old: "m.told = [t.clone() for t in m.told if now.contains(t)]", new: "", want: "resume_waits_for_news" }
+        Mutant { name: "hide a failed optional check", file: "decide.blood", old: "if c.state is .Failed { out.push(reason(.OptionalCheckFailed, c.name, c.url)) }", new: "", want: "gh_optional_failure_is_ignored_only_with_rules" }
+        Mutant { name: "follow a stranger's request from a like-named branch", file: "gitlab.blood", old: "if p.id.is_some() && m.source_project_id != p.id { continue }", new: "", want: "watch_finds_the_change_for_this_branch" }
+        Mutant { name: "suggest a command with a hostile branch name", file: "survey.blood", old: "let .Some(word) = shell_word(here) else { return [] }", new: "let word = here.clone()", want: "plan_says_what_comes_next" }
+        Mutant { name: "take a bot's eyes for a person's", file: "github.blood", old: "(u.kind == \"Bot\" || u.login.ends_with(\"[bot]\"))", new: "u.kind == \"Bot\"", want: "gh_eyes_mean_a_bot_is_working" }
+        Mutant { name: "never call a private repository on the free plan ready", file: "github.blood", old: "if is_unoffered(why) { [] } else { fail .Denied(why.clone()) }", new: "fail .Denied(why.clone())", want: "gh_free_plan_has_no_rules" }
+        Mutant { name: "take every refusal for a missing feature", file: "client.blood", old: "text.contains(\"upgrade to github\") && ", new: "", want: "gh_hidden_rules_are_unknown" }
+        Mutant { name: "hide that an outsider wrote in a thread", file: "github.blood", old: "if !trusted(post) && !r.pushers.contains(login(post.author)) && login(post.author) != viewer { open.trusted = false }", new: "", want: "gh_lists_every_open_thread" }
+        Mutant { name: "hide blockers behind a failed check", file: "decide.blood", old: "if b.code != .RulesUnmet || !explained { failed.push(b.clone()) }", new: "", want: "gh_lists_every_open_thread" }
+        Mutant { name: "miss a deployment started by a dispatch", file: "github.blood", old: " | \"merge_group\" | \"repository_dispatch\" => true", new: " | \"merge_group\" => true", want: "gh_landed_dispatch_counts" }
+        Mutant { name: "miss comments at the end of a merge request", file: "gitlab.blood", old: "    let notes = add_talk(talk, people, mut snap)?\n    if !(life is .Open) { return snap }", new: "    if !(life is .Open) { return snap }\n    let notes = add_talk(talk, people, mut snap)?", want: "gl_feedback_survives_the_end" }
+        Mutant { name: "miss a conflict behind a running pipeline", file: "gitlab.blood", old: " || (!computing && (mr.has_conflicts ?? false))", new: "", want: "gl_names_the_real_blocker" }
+        Mutant { name: "print escapes", file: "process.blood", old: "if c >= 32 && ", new: "if ", want: "text_output" }
+        Mutant { name: "follow another branch's runs", file: "github.blood", old: "let here = branch is .None || r.head_branch == branch", new: "let here = true", want: "landing_ignores_other_branches" }
+        Mutant { name: "follow a coding agent's runs", file: "github.blood", old: " && !path.starts_with(\"dynamic/copilot\")", new: "", want: "landing_skips_agents_and_names_cancelled_runs" }
+        Mutant { name: "hide a landed failure behind running jobs", file: "decide.blood", old: "if pending.len() > 0 && !has_failure(failed) {", new: "if pending.len() > 0 {", want: "landed_failure_is_not_hidden" }
+        Mutant { name: "take a private member for an outsider", file: "github.blood", old: "(p.author_can_push_to_repository ?? false) || ", new: "", want: "gh_who_can_push_is_trusted" }
+        Mutant { name: "stop early at child pipelines", file: "gitlab.blood", old: "if at == CHILD_LIMIT { fail .Fatal(\"there are more child pipelines than git-ship reads\") }", new: "if at == CHILD_LIMIT { return out }", want: "gl_child_pipelines_have_an_end" }
+        Mutant { name: "take a request to another branch", file: "forge.blood", old: "if base is .None || base == .Some(c.base.clone())]", new: "]", want: "plan_matches_the_base" }
+        Mutant { name: "give up on an outage", file: "watch.blood", old: "if s.failures == ATTEMPTS && !s.started_well {", new: "if s.failures == ATTEMPTS {", want: "an_outage_is_waited_out" }
+        Mutant { name: "believe the first line of an error", file: "process.blood", old: "if text.ascii_lower_str().contains(\"http 4\") || text.ascii_lower_str().contains(\"http 5\") { return text }", new: "", want: "warnings_do_not_hide_the_error" }
+        Mutant { name: "wake for a silent approval", file: "github.blood", old: " || ((p.state is .Some(\"APPROVED\") || p.state is .Some(\"DISMISSED\")) && is_silent(p.body))", new: "", want: "approvals_do_not_wake" }
+        Mutant { name: "call a running required workflow a blocker", file: "decide.blood", old: "unexplained && running", new: "false", want: "gh_required_workflow_is_waited_for" }
+        Mutant { name: "print a link its cursor does not fit", file: "watch.blood", old: ".Some(address(s.q.target, snap.url))", new: ".Some(snap.url.clone())", want: "a_renamed_project_keeps_its_cursor" }
+        Mutant { name: "land a merged change again", file: "survey.blood", old: "if found.merged && found.head == c.head {", new: "if false {", want: "plan_knows_a_merged_request" }
+        Mutant { name: "let the checkout choose the forge", file: "settings.blood", old: "if out.forge.is_none() { if nearest", new: "if true { if nearest", want: "plan_knows_a_merged_request" }
+        Mutant { name: "wake for a dismissed approval", file: "github.blood", old: " || p.state is .Some(\"DISMISSED\")", new: "", want: "approvals_do_not_wake" }
+        Mutant { name: "answer before the forge looked for conflicts", file: "watch.blood", old: "!s.read_twice && !s.q.once", new: "false", want: "conflicts_are_told_with_a_failure" }
+        Mutant { name: "let the second read miss the deadline", file: "watch.blood", old: " && now + soon < s.deadline", new: "", want: "conflicts_are_told_with_a_failure" }
+        Mutant { name: "announce a known conflict again", file: "watch.blood", old: "if computing.is_empty() { forget_solved(mut s, mut next, reasons) }", new: "forget_solved(mut s, mut next, reasons)", want: "conflicts_are_told_with_a_failure" }
+        Mutant { name: "remember the landed commit as the head", file: "watch.blood", old: "    if s.merged.is_some() { return }\n", new: "", want: "a_followed_merge_keeps_the_head" }
+        Mutant { name: "trust a partial list of workflows", file: "github.blood", old: "if all.page_info.has_next_page { return .None }", new: "", want: "gh_partial_suites_ask_for_the_runs" }
+        Mutant { name: "ignore a held run without a name", file: "github.blood", old: "if held { return .None }", new: "", want: "gh_partial_suites_ask_for_the_runs" }
+        Mutant { name: "ask for the runs on every read", file: "github.blood", old: "if shown_unapproved(suites, head) is .Some(held) { return .Some(held.clone()) }", new: "", want: "gh_waiting_costs_one_request" }
+        Mutant { name: "sleep through an event", file: "listen.blood", old: "if attached || !out.is_empty() { return .News }", new: "if attached { return .News }", want: "events_end_a_pause" }
+        Mutant { name: "trust the stream before it is read", file: "listen.blood", old: "if attached || !out.is_empty() { return .News }", new: "if !out.is_empty() { return .News }", want: "events_end_a_pause" }
+        Mutant { name: "trust silence after the stream broke", file: "listen.blood", old: "            ear.open = false\n            attached = false\n", new: "", want: "silence_counts_only_while_the_stream_is_open" }
+        Mutant { name: "poll as often with events", file: "watch.blood", old: "if ear.open { calm(s) } else { time }", new: "time", want: "silence_counts_only_while_the_stream_is_open" }
+        Mutant { name: "trust silence without a stream", file: "watch.blood", old: "if ear.open { calm(s) } else { time }", new: "calm(s)", want: "silence_counts_only_while_the_stream_is_open" }
+        Mutant { name: "stop when GitLab hides the jobs", file: "gitlab.blood", old: "                    snap.notes.push(hidden_jobs(p.id, p.web_url))\n", new: "                    fail .Denied(why.clone())\n", want: "gl_hidden_jobs_are_a_note" }
+        Mutant { name: "hide that GitLab hides the jobs", file: "gitlab.blood", old: "                    snap.notes.push(hidden_jobs(p.id, p.web_url))\n", new: "", want: "gl_hidden_jobs_are_a_note" }
+        Mutant { name: "take a deleted pipeline for a hidden one", file: "gitlab.blood", old: "                    if is_absent(why) { fail .Transient(\"a pipeline went away while reading\") }\n                    snap", new: "                    snap", want: "gl_hidden_jobs_are_a_note" }
+        Mutant { name: "forget that a trigger is optional", file: "gitlab.blood", old: "from.optional || b.allow_failure", new: "b.allow_failure", want: "gl_an_optional_trigger_covers_what_it_starts" }
+        Mutant { name: "replace a skill its user edited", file: "install.blood", old: "if state != .Absent && state != .Outdated { return state }", new: "", want: "skill_installs_without_overwriting" }
+    ]
+}
+
+priv fn tell(program: str, args: Vec<str>, cwd: str) -> std.sys.Output needs { std.sys.Process } fails { Wrong } {
+    let command = std.sys.command(program)
+    command.args = args.clone()
+    command.cwd = cwd.clone()
+    std.sys.Process.run_status(command) catch { _ => fail wrong("cannot run $program") }
+}
+
+priv fn build(d: str) needs { World } fails { Wrong } {
+    let _ = try std.sys.Fs.remove("$d/git-ship")
+    let got = tell("blood", ["build", "--dev", "--opt", "0", "-o", "git-ship"], d)?
+    if got.status != .Code(0) { fail wrong("does not build\n${got.stdout}${got.stderr}") }
+}
+
+priv fn play(me: str, d: str, names: Vec<str>) -> str needs { World } fails { Wrong } {
+    let args: Vec<str> = ["run", "git-ship", "--brief"]
+    for n in names { args.push(n.clone()) }
+    tell(me, args, d)?.stdout
+}
+
+priv fn copy(from: str, to: str) needs { World } fails { Wrong } { if tell("cp", ["-R", from.clone(), to.clone()], ".")?.status != .Code(0) { fail wrong("cannot copy $from") } }
+
+/// Tries one bug at a desk that no other worker uses.
+priv fn catches(m: Mutant, me: str, top: str, width: u64) needs { World } fails { Wrong } {
+    let n: u64 = 0
+    while (try std.sys.Fs.create_dir("$top/$n.taken")).is_err() {
+        n = (n + 1) % width
+        if n == 0 { pause(20) }
+    }
+    defer { let _ = try std.sys.Fs.remove_tree("$top/$n.taken") }
+    let path = "$top/$n/src/${m.file}"
+    let text = read(path)?
+    let count = text.split(m.old).len() - 1
+    if count != 1 { fail wrong("found $count matches in ${m.file}") }
+    write(path, text.replace(m.old, m.new))?
+    defer { let _ = try write(path, text) }
+    build("$top/$n")?
+    if !play(me, "$top/$n", [m.want.clone()])?.contains("FAIL ${m.want} ") { fail wrong("alive") }
+}
+
+/// Breaks git-ship on purpose and requires the scenarios to notice.
+pub fn try_mutants(me: str, root: str, top: str, part: u64, parts: u64) -> bool needs { World, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let all = mutants()
+    let mine = [all[i].clone() for i in 0..all.len() if i % parts == part - 1]
+    let healthy = "$top/healthy"
+    make_dir(healthy)?
+    for each in ["src", "skills", "package.blood", "package.lock"] { copy("$root/$each", "$healthy/$each")? }
+    build(healthy)?
+    let names: Vec<str> = []
+    for m in mine { if !names.contains(m.want) { names.push(m.want.clone()) } }
+    let said = play(me, healthy, names)?
+    if !said.contains("${names.len()} passed, 0 failed") { fail wrong("the scenarios fail without any bug, so they can't prove anything\n$said") }
+    std.sys.Stdio.eprintln("passed  ${names.len()} scenarios without a bug")
+    let width = std.num.max(std.tasks.Tasks.width(), 1)
+    for n in 0..width { copy(healthy, "$top/$n")? }
+    let results = std.tasks.par_map_dynamic(mine, 1) { m => try { catches(m, me, top, width)?; "" } catch { Wrong { why } => why } }
+    let good = true
+    for i in 0..mine.len() {
+        std.sys.Stdio.eprintln("${if results[i].is_empty() { "caught " } else { "ALIVE  " }} ${mine[i].name} ${results[i]}")
+        if !results[i].is_empty() { good = false }
+    }
+    good
+}

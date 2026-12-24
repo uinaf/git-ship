@@ -11,7 +11,7 @@ WORK=/srv/git-ship
 fetch() {
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
-  apt-get install -y -qq --no-install-recommends ca-certificates curl git openssl procps python3 util-linux >/dev/null
+  apt-get install -y -qq --no-install-recommends ca-certificates curl git iproute2 procps util-linux >/dev/null
   curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gpg.d/llvm.asc
   echo "deb http://apt.llvm.org/bookworm/ llvm-toolchain-bookworm-19 main" >/etc/apt/sources.list.d/llvm.list
   apt-get update -qq
@@ -31,6 +31,7 @@ SUMS
   cp -r "$1" "$WORK"
   HOME=/home/lab PATH="/opt/blood:$PATH" "$WORK/tests/lock.sh"
   chown -R lab "$WORK" /home/lab
+  runuser -u lab -- env HOME=/home/lab PATH="/opt/blood:$PATH" BLOOD_CC=clang-19 BLOOD_CPU=generic "$WORK/tests/build.sh"
 }
 
 # Runs a command as "lab" with no network but loopback, a clean environment, limits and a deadline.
@@ -43,17 +44,13 @@ inside() {
     set -e
     if [ "$1" = isolated ]; then
       echo 443 >/proc/sys/net/ipv4/ip_unprivileged_port_start
-      python3 -I -c "
-import fcntl, socket, struct
-s = socket.socket()
-flags = struct.unpack(\"16sH14x\", fcntl.ioctl(s, 0x8913, struct.pack(\"16sH14x\", b\"lo\", 0)))[1]
-fcntl.ioctl(s, 0x8914, struct.pack(\"16sH14x\", b\"lo\", flags | 1))"
+      ip link set lo up
     fi
     shift
     ulimit -u 4096 -f 4194304
     exec timeout --kill-after=10 20m setpriv --reuid lab --regid lab --clear-groups --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs -- \
       env -i HOME=/home/lab PATH=/opt/blood:/usr/bin:/bin LANG=C.UTF-8 BLOOD_CC=clang-19 BLOOD_CPU=generic "$@"
-  ' _ "$([ ${#net[@]} -gt 0 ] && echo isolated || echo open)" "${plant[@]}" python3 -I tests/guard.py "$@"
+  ' _ "$([ ${#net[@]} -gt 0 ] && echo isolated || echo open)" "${plant[@]}" dist/lab guard "$@"
 }
 
 refused() {
@@ -70,9 +67,9 @@ prove() {
   refused credential 'credential in $GH_TOKEN'
   inside sh -c 'export HOME=$(mktemp -d); gh --version | head -1; glab --version'
   inside sh -c 'blood check && blood test && blood build -o dist/git-ship'
-  inside python3 -I tests/lab.py dist/git-ship
-  inside python3 -I tests/lab.py dist/git-ship --clients
-  inside python3 -I tests/mutants.py
+  inside dist/lab run dist/git-ship
+  inside dist/lab run dist/git-ship --clients
+  inside dist/lab mutants
   sha256sum dist/git-ship
 }
 
