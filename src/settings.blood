@@ -92,6 +92,16 @@ pub fn command_for(all: Vec<Setting>, host: str, project: str) -> Option<Overrid
     if words.is_empty() { .None } else { .Some(Override { words, names_host: !s.place.is_empty() }) }
 }
 
+/// The command as `plan` may print it. A variable can hold a token, so only the ones that name a folder or a host are shown.
+pub fn shown_command(words: Vec<str>) -> Option<str> {
+    for w in words {
+        let at = w.find("=") ?? w.len()
+        let name: str = w[0..at].clone()
+        if at < w.len() && !name.ends_with("_DIR") && !name.ends_with("_HOME") && !name.ends_with("_HOST") && name != "HOME" { return .None }
+    }
+    .Some(std.text.join(words, " "))
+}
+
 /// Only the user may silence a bot. A checkout can't.
 pub fn bot_rules(all: Vec<Setting>) -> Vec<BotRule> {
     let out: Vec<BotRule> = []

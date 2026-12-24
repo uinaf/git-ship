@@ -63,6 +63,13 @@ pub fn is_word(s: str) -> bool {
     true
 }
 
+/// Whether each part of a project path is a plain name.
+pub fn is_project(path: str) -> bool {
+    let parts = path.split("/")
+    for p in parts { if !is_word(p) { return false } }
+    parts.len() >= 2
+}
+
 priv fn subject(kind: str, value: str) -> Subject fails { Usage } {
     if kind == "commit" {
         if !is_sha(value) { fail Usage { why: "a commit URL needs the full SHA" } }

@@ -359,27 +359,47 @@ priv fn plan_requests(mut s: Show) needs { World } fails { Wrong } {
         same(got.next(), "git push origin ${r.head}:refs/heads/main\ngit ship watch https://github.com/acme/tool/commit/${r.head} --branch main")?
         let got = s.plan(r, need)?
         got.plans(0, "request")?
-        same(got.next(), "git push -u origin topic\ngh pr create --base main\ngit ship watch")?
+        same(got.next(), "git push -u origin refs/heads/topic\ngh pr create --base main\ngit ship watch")?
         let got = s.plan(r, with(need, found([opened(7, r.head)])))?
         same("${got.get("change")}\n${got.next()}", "$GH_URL\ngit ship watch $GH_URL")?
-        same(s.plan(r, with(need, found([opened()])))?.next(), "git push -u origin topic\ngit ship watch $GH_URL --head ${r.head}")?
+        same(s.plan(r, with(need, found([opened()])))?.next(), "git push -u origin refs/heads/topic\ngit ship watch $GH_URL --head ${r.head}")?
         same(s.plan(r, with(need, found([opened(7, r.head, "closed")])))?.get("change"), "null")?
         same(s.plan(r, ghp(r, push: false))?.next(), "")?
         let evil = "$$(touch$${IFS}ran)"
         let _ = r.git(["branch", "-m", evil.clone()])?
         let got = s.plan(r, with(need, found([]).replace("topic", evil)))?
         got.plans(0, "request")?
-        check(got.next().starts_with("git push -u origin '$evil'\n"), got.next())?
+        check(got.next().starts_with("git push -u origin 'refs/heads/$evil'\n"), got.next())?
         let _ = r.git(["branch", "-m", "it's$evil"])?
         let got = s.plan(r, with(need, found([]).replace("topic", "it\\u0027s$evil")))?
         got.plans(0, "request")?
         same(got.next(), "")?
         r.run(["switch -q --detach"])?
-        same(s.plan(r, need)?.next(), "git switch -c your-branch\ngit push -u origin your-branch\ngh pr create --base main\ngit ship watch")?
+        same(s.plan(r, need)?.next(), "git switch -c your-branch\ngit push -u origin refs/heads/your-branch\ngh pr create --base main\ngit ship watch")?
+        for (value, shown) in [("env GH_CONFIG_DIR=/work gh", "env GH_CONFIG_DIR=/work gh pr create --base main"), ("env GH_TOKEN=hunter2 gh", "null")] {
+            let r = s.repo()?
+            r.mine("ship.https://github.com/acme.command", value)
+            let got = s.plan(r, ghp(r, rules: [rule("pull_request")]))?
+            got.plans(0, "request")?
+            same(got.get("next.1"), shown)?
+            check(!got.out.contains("hunter2") && !got.err.contains("hunter2"), "it repeats a token")?
+        }
         let r = s.repo(GL_REPO)?
         let got = s.plan(r, glp(r, protected: list([guard("main", 40, true)])))?
         got.plans(0, "request")?
         same(got.get("next.1"), "glab mr create --target-branch main")?
+    }
+    if s.fakes("plan_never_suggests_a_forced_push") {
+        let r = s.repo()?
+        let d = "${s.setup.temp}/forced"
+        make_dir(d)?
+        r.run(["init -q --bare -b main $d/origin", "push -q $d/origin topic:main", "branch -m +main"])?
+        let got = s.plan(r, with(ghp(r, rules: [rule("pull_request")]), found([]).replace("topic", "+main")))?
+        got.plans(0, "request")?
+        let words = got.get("next.0").replace("origin", "$d/origin").split(" ")
+        let _ = r.git([w.clone() for w in words[1..words.len()]])?
+        same(r.git(["-C", "$d/origin", "rev-parse", "refs/heads/main"])?, r.head)?
+        same(r.git(["-C", "$d/origin", "rev-parse", "refs/heads/+main"])?, r.head)?
     }
     if s.fakes("plan_matches_the_base") {
         let r = s.repo()?
@@ -387,7 +407,7 @@ priv fn plan_requests(mut s: Show) needs { World } fails { Wrong } {
         let other = opened(8, r.head, "open", "'base': {'ref': 'release'}")
         let got = s.plan(r, with(need, found([other.clone()])))?
         got.plans(0, "request")?
-        same("${got.get("change")} ${got.get("next.0")}", "null git push -u origin topic")?
+        same("${got.get("change")} ${got.get("next.0")}", "null git push -u origin refs/heads/topic")?
         same(s.plan(r, with(need, found([other.clone(), opened(7, r.head)])))?.get("change"), GH_URL)?
         s.gh([with(gh(pull(A, [run()])), found([other, opened()]))], url: "-", at: r.here())?.stops("several open")?
         r.run(["remote add other https://github.com/else/tool"])?
@@ -439,6 +459,9 @@ priv fn plan_requests(mut s: Show) needs { World } fails { Wrong } {
         let r = s.repo(GL_REPO)?
         let mine = j("'iid': 5, 'state': 'opened', 'web_url': '$GL_URL', 'sha': '$A', 'source_project_id': 11, 'target_branch': 'main'")
         s.gl([gl(routes: "'$P': {'id': 11, 'web_url': 'x'}, '$GL_FROM': [${with(mine, "'iid': 4, 'source_project_id': 99")}, $mine]")], url: "-", at: r.here())?.expect(0, "ready", "")?
+        let odd = "up/to\\u001b[31mol"
+        let fork = "'$P': {'id': 11, 'web_url': 'x', 'forked_from_project': {'path_with_namespace': '$odd'}}, '$GL_FROM': [], '${GL_FROM.replace("group/sub/tool", odd)}': [$mine]"
+        s.gl([gl(routes: fork)], url: "-", at: r.here())?.stops("unusable project path")?
     }
 }
 
@@ -530,6 +553,6 @@ priv fn plan_gitlab(mut s: Show) needs { World } fails { Wrong } {
         s.plan(r, glp(r, pipes: [old], more: need.clone(), routes: "'$P/pipelines/80/bridges': [${bridge("child", "failed", 95)}], '$P/pipelines/95/bridges': []"))?.plans(0, "request")?
         let got = s.plan(r, glp(r, can_push: false, protected: "[${guard("main", 40)}]", level: 30))?
         got.plans(0, "request")?
-        same(got.get("next.0"), "git push -u origin topic")?
+        same(got.get("next.0"), "git push -u origin refs/heads/topic")?
     }
 }

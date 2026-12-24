@@ -20,7 +20,7 @@ git ship watch <url> --since <cursor>   # stay quiet about what it already told 
 git ship watch <url> --head <sha>       # you just pushed this commit
 ```
 
-If another commit was merged, `--head` answers `head_changed`.
+If another commit was merged, `--head` and `--since` answer `head_changed`.
 
 Each report ends with a cursor. A change that is still ready answers `ready` again.
 
@@ -38,7 +38,9 @@ git config --global ship.https://github.com/acme.command 'env GH_CONFIG_DIR=/Use
 ```
 
 The longest matching URL wins. git-ship splits the command at spaces and doesn't
-use a shell, so put anything longer in a script.
+use a shell, so put anything longer in a script. `plan` repeats the command in
+`next`. If it sets a variable that isn't a folder or a host, such as a token,
+`plan` leaves out the steps that open a request.
 
 git-ship only contacts `github.com`, `gitlab.com` and hosts you signed in to with
 `gh` or `glab`, or named in `GH_HOST`, `GITLAB_HOST` or a `command`. A link to

@@ -1,6 +1,7 @@
 namespace gitship
 
 const LISTEN_SLICE_NS: u64 = 200_000_000
+const LINE_LIMIT: u64 = 8_192
 const EVENT_TYPES: str = "com.github.pull_request.review.submitted.v1,com.github.pull_request.comment.created.v1,com.github.pull_request.state.changed.v1,com.github.pull_request.head.changed.v1,com.github.pull_request.merge_conflict.v1,com.github.pull_request.check_suite.status.changed.v1"
 
 /// GitHub's event stream for one pull request, read through `gh event listen`. An event only says when to read.
@@ -86,12 +87,15 @@ pub fn Ear.hear(mut ear: Ear, wake: u64, usual: u64, w: std.sys.SignalWatcher) -
 }
 
 /// Follows what gh says about the stream, and tells whether it was just attached.
-priv fn Ear.note(mut ear: Ear, text: str) -> bool {
+pub fn Ear.note(mut ear: Ear, text: str) -> bool {
     ear.said.push(text)
     let attached = false
     loop {
         let at = ear.said.find("\n") ?? ear.said.len()
-        if at == ear.said.len() { return attached }
+        if at == ear.said.len() {
+            if at > LINE_LIMIT { ear.said = "" }
+            return attached
+        }
         let line: str = ear.said[0..at].clone()
         ear.said = ear.said[at + 1..ear.said.len()].clone()
         if line.starts_with("Listening for events") {

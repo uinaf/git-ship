@@ -324,8 +324,8 @@ priv fn after_read(mut s: Watch, snap: Snapshot, now: u64, pause: u64) -> Next n
                 s.last.reasons = [reason(.LandedRevisionUnknown, "", .Some(snap.url.clone()))]
                 return .Done
             }
-            if m.head != snap.head { s.last.previous = .Some(m.head.clone()) }
-            if s.q.head.is_some() && s.q.head != .Some(snap.head.clone()) {
+            if m.head != snap.head {
+                s.last.previous = .Some(m.head.clone())
                 s.last.outcome = .HeadChanged
                 return .Done
             }

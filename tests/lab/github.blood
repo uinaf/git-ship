@@ -433,6 +433,7 @@ priv fn gh_people(mut s: Show) needs { World } fails { Wrong } {
         let asked = "'reviewRequests': {'nodes': [{'requestedReviewer': ${who("Review-Bot")}}]}"
         s.gh([gh(pull(A, [run()], asked))])?.expect(1, "attention", "review_requested")?
         s.gh([gh(pull(A, [run()], asked))], at: r.here())?.expect(0, "ready", "bot_reviewing")?
+        s.gh([gh(pull(A, [run()], "$asked, 'mergeStateStatus': 'BLOCKED'"))], at: r.here())?.expect(1, "attention", "rules_unmet bot_reviewing")?
         let person = post("b1", login: "review-bot", assoc: "NONE", more: "'body': 'No issues found'")
         s.gh([busy(), gh(pull(A, [run()], comments([person])))], at: r.here())?.expect(0, "ready", "", "'unread': []")?
         let first = s.gh([gh(pull(A, [run()], comments([bot("b1", "review in progress")])))], at: r.here())?

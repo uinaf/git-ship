@@ -221,7 +221,7 @@ priv fn locate(q: PlanRequest, settings: Vec<Setting>, vars: Vec<(str, str)>, de
     let caller = open_client(kind, d.host, d.project, settings, vars, deadline, w)?
     let t = Target { forge: kind, host: d.host.clone(), project: d.project.clone(), subject: .Commit(c.head.clone()) }
     caller.tries = 3
-    Site { t, spot: Spot { c, d, kind, prefs, client: std.text.join(caller.command, " ") }, caller }
+    Site { t, spot: Spot { c, d, kind, prefs, client: shown_command(caller.command) }, caller }
 }
 
 priv fn change_here(s: Spot) -> Change needs { Forge } fails { Stopped } {
@@ -247,6 +247,7 @@ priv fn find_target(o: WatchOptions, settings: Vec<Setting>, vars: Vec<(str, str
             .GitLab => provide { Forge.GitLab(p.t, rules) } { change_here(p.spot)? }
         }
     }
+    if !is_project(change.project) { fail Stopped { why: "the forge returned an unusable project path" } }
     Target { project: change.project.clone(), subject: .Change(change.number), ..p.t.clone() }
 }
 
