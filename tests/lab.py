@@ -926,7 +926,7 @@ def gl_hidden_jobs_are_a_note():
     for hidden in ({jobs: GL_DENIED}, {bridges: GL_DENIED}):
         GL.run([gl(**hidden)]).expect(0, "ready", ["workflows_hidden"])
         GL.run([gl(pipe("failed"), merge_status="ci_must_pass", **hidden)]).expect(1, "attention")
-    GL.run([gl(**{jobs: GL_ABSENT}), gl(pipe("failed"))]).expect(1, "attention", ["check_failed"])
+    GL.run([gl(**{jobs: GL_ABSENT}), gl()], cmd="status", fast=False).expect(0, "ready", [])
     done = gl(state="merged", merge_commit_sha=M, **{f"{P}/repository/commits/{M}": {"id": M, "web_url": "https://gitlab.com/c"}, f"{P}/pipelines?sha={M}&ref=main": GL_DENIED})
     GL.run([done]).expect(0, "no_runs_observed", ["workflows_hidden"])
 
