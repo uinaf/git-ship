@@ -1,0 +1,105 @@
+namespace lab
+
+/// One scenario on disk. The fake clients and the HTTPS server both answer from here.
+pub struct Desk { dir: str, lab: std.json.Value }
+
+pub enum Answer {
+    Refused
+    /// The client fails.
+    Fails { answer: std.json.Value }
+    /// The body, and the path of the next page if there is one.
+    Body { text: str, next: Option<str> }
+}
+
+pub fn Desk.open(dir: str) -> Desk needs { std.sys.Fs } fails { Wrong } {
+    let text = std.sys.Fs.read_text("$dir/lab.json") catch { _ => fail wrong("no scenario in $dir") }
+    Desk { dir: dir.clone(), lab: parse(text)? }
+}
+
+pub fn append(path: str, text: str) needs { std.sys.Fs } fails { Wrong } {
+    let fd = std.sys.Fs.open(path, .Append) catch { _ => fail wrong("cannot open $path") }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, text) catch { _ => fail wrong("cannot write $path") }
+}
+
+pub fn Desk.note(d: Desk, name: str, line: str) needs { std.sys.Fs } fails { Wrong } { append("${d.dir}/$name", "$line\n")? }
+
+pub fn Desk.refuse(d: Desk, why: str) -> Answer needs { std.sys.Fs } fails { Wrong } {
+    d.note("refused", why.replace("\n", " "))?
+    .Refused
+}
+
+priv fn digits(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) < 48 || s.byte(i) > 57 { return false } }
+    !s.is_empty()
+}
+
+/// The path without the parts that git-ship may write in more than one way.
+priv fn tidy(path: str) -> str {
+    let key = ""
+    std.enc.push_percent_decode_lossy(mut key, path)
+    key = key.replace("per_page=100&", "")
+    let parts = key.split("user_ids[]=")
+    let out = parts[0].clone()
+    for p in parts[1..parts.len()] {
+        let end = p.find("&") catch { std.NotFound => return key }
+        if !digits(p[0..end]) { return key }
+        out.push(p[end + 1..p.len()])
+    }
+    if out.ends_with("?page=1") || out.ends_with("&page=1") { out[0..out.len() - 7].clone() } else { out }
+}
+
+/// The page number at the end of a path, or 1.
+priv fn page_of(key: str) -> (str, u64) {
+    let parts = key.split("page=")
+    let last = parts[parts.len() - 1].clone()
+    if parts.len() < 2 || !digits(last) { return (key.clone(), 1) }
+    let base: str = key[0..key.len() - last.len() - 6].clone()
+    (base, std.num.parse_u64(last) ?? 1)
+}
+
+/// What the scenario says about a read. A read of a tick moves the scenario one step on.
+pub fn Desk.answer(d: Desk, key: str) -> Answer needs { std.sys.Fs } fails { Wrong } {
+    let log = "${d.dir}/ticks"
+    let ticks = if std.sys.Fs.exists(log) ?? false { (std.sys.Fs.read(log) ?? []).len() } else { 0 }
+    let told = at(d.lab, "ticks")
+    for i in 0..told.len() {
+        if told.at_view(i) is .Some(t) { if text_of(t) == key { append(log, ".")?; ticks += 1 } }
+    }
+    let steps = at(d.lab, "steps")
+    let now = std.num.min(std.num.max(ticks, 1), steps.len()) - 1
+    let step = at(steps, "$now")
+    let found = match step.get_view(key) {
+        .Some(v) => v.to_owned()
+        .None => return d.refuse("no route for $key")?
+    }
+    d.note("calls", key)?
+    if found.get_view("_exit").is_some() { return .Fails(found) }
+    let (base, page) = page_of(key)
+    let next = "$base${if base.contains("?") { "&" } else { "?" }}page=${page + 1}"
+    .Body { text: found.encode(), next: if step.get_view(next).is_some() { .Some(next) } else { .None } }
+}
+
+pub fn Desk.read(d: Desk, path: str) -> Answer needs { std.sys.Fs } fails { Wrong } {
+    if path.contains("/members/all?") && !path.contains("user_ids%5B%5D=") { return d.refuse("asked for every member")? }
+    d.answer(tidy(path))?
+}
+
+pub fn Desk.query(d: Desk, query: str, fields: Vec<(str, str)>) -> Answer needs { std.sys.Fs } fails { Wrong } {
+    if !query.starts_with("query(") || query.contains("mutation") { return d.refuse("not a query")? }
+    let what = field(fields, "number")
+    let kind = "pull"
+    if what.is_empty() { what = field(fields, "queue"); kind = "queue" }
+    if what.is_empty() { what = field(fields, "sha"); kind = "commit" }
+    let key = "graphql:$kind:${field(fields, "owner")}/${field(fields, "repo")}:$what"
+    for name in ["checks", "threads"] {
+        let after = field(fields, name)
+        if !after.is_empty() { key.push(":$name=$after") }
+    }
+    d.answer(key)?
+}
+
+priv fn field(fields: Vec<(str, str)>, name: str) -> str {
+    for (k, v) in fields { if k == name { return v.clone() } }
+    ""
+}

@@ -1,0 +1,128 @@
+namespace lab
+
+const USAGE: str = """
+Test git-ship, from the root of its repository.
+
+  lab run <binary> [--clients] [--brief] [--part=1/3] [scenario...]
+      Play the scenarios. By default gh and glab are fakes that accept only the
+      reads a scenario names. With --clients the real ones talk to a server on
+      loopback port 443, which needs Linux and permission to bind that port.
+      With --brief a watch that never ends gives up after 6 seconds.
+  lab mutants [1/3]
+      Break git-ship on purpose, and require the scenarios to notice.
+  lab guard <command...>
+      Run a command only where it can't reach a real forge.
+
+"""
+
+priv fn scenarios(mut s: Show) needs { World } fails { Wrong } {
+    github(mut s)?
+    gitlab(mut s)?
+    plans(mut s)?
+    cli(mut s)?
+}
+
+priv fn attempt(setup: Setup, name: str) -> str needs { World } {
+    let s = Show { setup: setup.clone(), want: name.clone() }
+    try { scenarios(mut s)?; "" } catch { Wrong { why } => "run ${s.ran}: ${why.replace("\n", " ")}" }
+}
+
+priv fn part_of(text: str) -> (u64, u64) fails { Wrong } {
+    let p = text.split("/")
+    let part = std.num.parse_u64(p[0]) ?? 0
+    let parts = if p.len() == 2 { std.num.parse_u64(p[1]) ?? 0 } else { 0 }
+    if part == 0 || part > parts { fail wrong("want a part such as 1/3") }
+    (part, parts)
+}
+
+priv fn start_server(me: str, top: str) -> std.sys.IoChild needs { World } fails { Wrong } {
+    let command = std.sys.command(me)
+    command.args = ["serve", "443", top.clone(), "$top/ca.pem"]
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true }) catch { _ => fail wrong("cannot start the server") }
+    for _i in 0..200 {
+        if exists("$top/ca.pem") { return child }
+        pause(50)
+    }
+    child.abort()
+    fail wrong("the server does not start")
+}
+
+priv fn play_all(me: str, root: str, top: str, args: Vec<str>) -> bool needs { std.sys.Host, std.tasks.Tasks } fails { Wrong } {
+    if args.is_empty() { fail wrong(USAGE) }
+    let bin = std.sys.Fs.resolve(args[0]) catch { _ => fail wrong("no executable at ${args[0]}") }
+    let setup = Setup { bin, me: me.clone(), root: root.clone(), temp: top.clone(), path: std.sys.Env.var("PATH") ?? "" }
+    let picked: Vec<str> = []
+    let (part, parts) = (1u64, 1u64)
+    let clients = false
+    for a in args[1..args.len()] {
+        if a == "--clients" { clients = true } else if a == "--brief" { setup.brief = true } else if a.starts_with("--part=") { let p = part_of(a[7..a.len()])?; part = p.0; parts = p.1 } else { picked.push(a.clone()) }
+    }
+    if clients { setup.ca = .Some("$top/ca.pem") }
+    let all = Show { setup: setup.clone() }
+    scenarios(mut all)?
+    for p in picked { if !all.names.contains(p) { fail wrong("no scenario $p") } }
+    // Plans take longest, so they start first.
+    let todo: Vec<str> = []
+    for plans in [true, false] { for n in all.names { if n.starts_with("plan_") == plans && (picked.is_empty() || picked.contains(n)) { todo.push(n.clone()) } } }
+    todo = [todo[i].clone() for i in 0..todo.len() if i % parts == part - 1]
+    let said = if clients {
+        let server = start_server(me, top)?
+        defer server.abort()
+        std.tasks.par_map_dynamic(todo, 1) { name => attempt(setup, name) }
+    } else { std.tasks.par_map_dynamic(todo, 1) { name => attempt(setup, name) } }
+    let bad: u64 = 0
+    let report = ""
+    for i in 0..todo.len() {
+        if said[i].is_empty() { report.push("ok   ${todo[i]}\n") } else { report.push("FAIL ${todo[i]} ${said[i]}\n"); bad += 1 }
+    }
+    let strays = lines_of("$top/strays")
+    if !strays.is_empty() { report.push("FAIL requests without a known token: ${std.text.join(strays, "; ")}\n") }
+    std.sys.Stdio.write_out("$report${todo.len() - bad} passed, $bad failed\n") catch { _ => fail wrong("cannot print") }
+    bad == 0 && strays.is_empty() && !todo.is_empty()
+}
+
+priv fn words(args: Vec<str>, from: u64) -> Vec<str> { [a.clone() for a in args[std.num.min(from, args.len())..args.len()]] }
+
+priv fn go(args: Vec<str>) -> u8 needs { std.sys.Host, std.tasks.Tasks } fails { Wrong, std.sys.IoError } {
+    let verb = if args.is_empty() { "" } else { args[0].clone() }
+    let rest = words(args, 1)
+    if verb == "guard" && !rest.is_empty() {
+        let found = leaks()
+        if !found.is_empty() { fail wrong("guard: refusing to start\n  - ${std.text.join(found, "\n  - ")}") }
+        return become(rest[0], words(rest, 1))?
+    }
+    if verb == "serve" && rest.len() == 3 {
+        try { serve((std.num.parse_u64(rest[0]) ?? 443).to_u16(), rest[1], rest[2])? } catch {
+            std.sys.IoError { path, .. } => fail wrong("server: io error $path")
+            _ => fail wrong("the server has no certificate, or two equal routes")
+        }
+        return 0
+    }
+    if verb != "run" && verb != "mutants" { fail wrong(USAGE) }
+    let me = std.sys.Process.self_path()?
+    let root = std.sys.Fs.resolve(".")?
+    let top = "${std.sys.Fs.resolve(std.sys.Env.var("TMPDIR") ?? "/tmp")?}/git-ship-lab-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    std.sys.Fs.create_dir(top)?
+    defer { let _ = try std.sys.Fs.remove_tree(top) }
+    let good = if verb == "run" { play_all(me, root, top, rest)? } else {
+        let (part, parts) = part_of(if rest.is_empty() { "1/1" } else { rest[0].clone() })?
+        try_mutants(me, root, top, part, parts)?
+    }
+    if good { 0 } else { 1 }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let called = std.text.from_utf8_lossy((std.sys.Env.arg0_bytes() ?? std.bytes.Bytes.new()).view_of())
+    let parts = called.split("/")
+    let name = parts[parts.len() - 1].clone()
+    try {
+        match name {
+            "gh" | "glab" => client(name, std.os.args())?
+            "git" => git(std.os.args())?
+            _ => provide { std.tasks.PoolTasks } { go(std.os.args())? }
+        }
+    } catch {
+        Wrong { why } => { std.sys.Stdio.eprintln(why); 1 }
+        std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("io error $path"); 1 }
+    }
+}

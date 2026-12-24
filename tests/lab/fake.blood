@@ -1,0 +1,193 @@
+namespace lab
+
+// The programs that git-ship starts in a scenario: gh, glab and git.
+
+const REFUSED: u8 = 97
+
+priv fn sleep(seconds: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.seconds(seconds.to_i64())) }
+
+pub fn among(words: [str], word: str) -> bool {
+    for w in words { if w == word { return true } }
+    false
+}
+
+priv fn has(words: Vec<str>, start: Vec<str>) -> bool {
+    if words.len() < start.len() { return false }
+    for i in 0..start.len() { if words[i] != start[i] { return false } }
+    true
+}
+
+priv fn name_like(s: str) -> bool {
+    for c in s.chars() { if !((c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 45 || c == 95) { return false } }
+    !s.is_empty()
+}
+
+priv fn is_pull(url: str) -> bool {
+    let p = url.split("/")
+    p.len() == 7 && url.starts_with("https://github.com/") && name_like(p[3]) && name_like(p[4]) && p[5] == "pull" && digits(p[6])
+}
+
+/// What the client was given that git-ship must keep, set or drop.
+priv fn seen_env() -> str needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for e in std.sys.Env.vars_bytes() {
+        let key = std.text.from_utf8_lossy(e.key.view_of())
+        if key.contains("TOKEN") || among(["GITLAB_API_HOST", "GH_DEBUG", "GH_REPO", "GH_PROMPT_DISABLED", "GH_CONFIG_DIR"], key) { out.push("${quoted(key)}:${quoted(std.text.from_utf8_lossy(e.value.view_of()))}") }
+    }
+    "{${std.text.join(out, ",")}}"
+}
+
+priv fn setting(d: Desk, tool: str, args: Vec<str>) -> u8 needs { std.sys.Host } fails { Wrong, std.sys.IoError } {
+    let host = args[args.len() - 1].clone()
+    let asked = std.text.join([a.clone() for a in args[2..args.len() - 1]], " ")
+    if asked != "user -h" && asked != "user --global --host" && asked != "api_host --global --host" {
+        let _ = d.refuse("$tool: an unknown setting: $asked")?
+        return REFUSED
+    }
+    let known = at(d.lab, "known")
+    for i in 0..known.len() { if text_of(at(known, "$i")) == host { std.sys.Stdio.write_out("me\n")?; return 0 } }
+    if tool != "gh" { return 0 }
+    std.sys.Stdio.eprintln("could not find key \"user\"")
+    1
+}
+
+priv fn listen(d: Desk, tool: str, args: Vec<str>) -> u8 needs { std.sys.Host } fails { Wrong, std.sys.IoError } {
+    let right = tool == "gh" && args.len() == 9 && args[2] == "--resource" && is_pull(args[3]) && args[4] == "--event" && args[6] == "--follow" && args[7] == "--timeout"
+    if !right || text_of(at(d.lab, "host")) != "github.com" {
+        let _ = d.refuse("$tool: listened to something else")?
+        return REFUSED
+    }
+    d.note("listened", args[3])?
+    let deaf = std.sys.Signals.open([.Term])?
+    defer std.sys.Signals.close(move deaf)?
+    let events = at(d.lab, "events")
+    for i in 0..events.len() {
+        sleep(at(events, "$i.0").as_u64() ?? 0)
+        let text = text_of(at(events, "$i.2"))
+        if at(events, "$i.1").as_u64() == .Some(1) { std.sys.Stdio.write_out(text)? } else { std.sys.Stdio.eprintln(text.trim()) }
+    }
+    if events.len() > 0 {
+        d.note("hanging", "1")?
+        sleep(300)
+    }
+    std.sys.Stdio.eprintln("unknown command \"event\" for \"gh\"")
+    1
+}
+
+/// Ignores a polite stop, and leaves a child behind.
+priv fn hang(d: Desk) needs { std.sys.Host } fails { Wrong, std.sys.IoError } {
+    let deaf = std.sys.Signals.open([.Term])?
+    defer std.sys.Signals.close(move deaf)?
+    let command = std.sys.command("/bin/sleep")
+    command.args = ["300"]
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    let pid = child.pid()
+    match move child.detach() {
+        .Ok(_) => {}
+        .Err(e) => {
+            let std.sys.IoDetachError { child, error: _ } = move e
+            child.abort()
+        }
+    }
+    d.note("pids", "$pid")?
+    d.note("hanging", "1")?
+    sleep(300)
+}
+
+priv fn give(d: Desk, answer: Answer, headers: bool) -> u8 needs { std.sys.Host } fails { Wrong, std.sys.IoError } {
+    match answer {
+        .Refused => REFUSED
+        .Fails(f) => {
+            if f.get_view("_hang").is_some() { hang(d)? }
+            if f.get_view("_flood").is_some() {
+                let block = "x"
+                while block.len() < 65_536 { block.push(block.clone()) }
+                for _i in 0..64 {
+                    std.sys.Stdio.write_out(block)?
+                    std.sys.Stdio.eprintln(block)
+                }
+            }
+            let err = at(f, "_err")
+            if !err.is_null() { std.sys.Stdio.eprintln(text_of(err)) }
+            let out = at(f, "_out")
+            if !out.is_null() { std.sys.Stdio.write_out(text_of(out))? }
+            (at(f, "_exit").as_u64() ?? 1).to_u8()
+        }
+        .Body { text, next } => {
+            if headers {
+                let link = if next is .Some(n) { "Link: <https://x/$n>; rel=\"next\", <https://x/>; rel=\"last\"\r\n" } else { "" }
+                std.sys.Stdio.write_out("HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n$link\r\n")?
+            }
+            std.sys.Stdio.write_out("$text\n")?
+            0
+        }
+    }
+}
+
+pub fn client(tool: str, args: Vec<str>) -> u8 needs { std.sys.Host } fails { Wrong, std.sys.IoError } {
+    let d = Desk.open(std.sys.Env.var("LAB_DIR") ?? "")?
+    d.note("pids", "${std.sys.Process.pid()}")?
+    d.note("env", seen_env())?
+    if has(args, ["config", "get"]) { return setting(d, tool, args)? }
+    if has(args, ["event", "listen"]) { return listen(d, tool, args)? }
+    if args.len() < 4 || !has(args, ["api", "--hostname", text_of(at(d.lab, "host"))]) { return give(d, d.refuse("$tool: wrong host: ${std.text.join(args, " ")}")?, false)? }
+    if tool == "gh" && args[3] == "graphql" {
+        let fields: Vec<(str, str)> = []
+        let i: u64 = 4
+        while i + 1 < args.len() {
+            let eq = args[i + 1].find("=") ?? 0
+            if (args[i] != "-f" && args[i] != "-F") || eq == 0 { return give(d, d.refuse("$tool: unknown flag ${args[i]}")?, false)? }
+            fields.push((args[i + 1][0..eq].clone(), args[i + 1][eq + 1..args[i + 1].len()].clone()))
+            i += 2
+        }
+        return give(d, d.query(field(fields, "query"), fields)?, false)?
+    }
+    let headers = args[3] == "-i"
+    let last = args[args.len() - 1].clone()
+    if args.len() != (if headers { 5 } else { 4 }) || last.starts_with("-") { return give(d, d.refuse("$tool: only plain reads are allowed: ${std.text.join(args, " ")}")?, false)? }
+    give(d, d.read(last)?, headers)?
+}
+
+const GIT_READS: [str; 10] = ["rev-parse", "remote", "symbolic-ref", "status", "config", "cat-file", "merge-base", "rev-list", "log", "worktree"]
+const CONFIG_FLAGS: [str; 6] = ["--null", "--show-scope", "--name-only", "--includes", "--get", "--get-regexp"]
+
+/// Whether these words can only read a checkout.
+pub fn git_reads(args: Vec<str>) -> bool {
+    let words = args.clone()
+    while words.len() >= 2 && words[0] == "-c" { words = [w.clone() for w in words[2..words.len()]] }
+    if words.is_empty() || !among(GIT_READS, words[0]) { return false }
+    match words[0] {
+        "remote" => words.len() == 1 || words[1] == "get-url" || std.text.join(words, " ") == "remote -v"
+        "worktree" => words.len() > 1 && words[1] == "list"
+        "symbolic-ref" => std.text.join(words, " ") == "symbolic-ref --quiet --short HEAD"
+        "config" => {
+            for w in words { if w.starts_with("-") && !among(CONFIG_FLAGS, w) { return false } }
+            words.contains("--get") || words.contains("--get-regexp")
+        }
+        _ => true
+    }
+}
+
+/// Runs a program in the place of this one.
+pub fn become(program: str, args: Vec<str>) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command(program)
+    command.args = args.clone()
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    match child.wait()? {
+        .Code(code) => code
+        .Signal(n) => n + 128
+        .Unknown => 255
+    }
+}
+
+pub fn git(args: Vec<str>) -> u8 needs { std.sys.Host } fails { Wrong, std.sys.IoError } {
+    let dir = std.sys.Env.var("LAB_DIR") ?? ""
+    if !git_reads(args) {
+        append("$dir/refused", "git: ${std.text.join(args, " ")}\n")?
+        return REFUSED
+    }
+    append("$dir/pids", "${std.sys.Process.pid()}\n")?
+    let places = (std.sys.Env.var("PATH") ?? "").split(":")
+    for p in places[1..places.len()] { if std.sys.Fs.exists("$p/git")? { return become("$p/git", args)? } }
+    fail wrong("no git")
+}

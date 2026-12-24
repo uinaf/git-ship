@@ -1,0 +1,293 @@
+namespace lab
+
+pub const P: str = "projects/group/sub/tool"
+pub const MR: str = "projects/group/sub/tool/merge_requests/5"
+pub const GL_URL: str = "https://gitlab.com/group/sub/tool/-/merge_requests/5"
+pub const GL_DENIED: str = "{\"_exit\":1,\"_err\":\"glab: 403 Forbidden (HTTP 403)\\n\"}"
+pub const GL_ABSENT: str = "{\"_exit\":1,\"_err\":\"glab: 404 Not Found (HTTP 404)\\n\"}"
+const DOWN: str = "projects/11/pipelines/70/bridges"
+
+pub fn gl_forge() -> Forge { Forge { tool: "glab", host: "gitlab.com", url: GL_URL, ticks: [MR] } }
+
+pub fn Show.gl(mut s: Show, steps: Vec<str>, o: How = How {}) -> Got needs { World } fails { Wrong } { s.go(gl_forge(), steps, o)? }
+
+pub struct Pipe { status: str = "success", id: u64 = 70, sha: str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", source: str = "merge_request_event", ref: str = "refs/merge-requests/5/head" }
+
+pub fn pipe(p: Pipe = Pipe {}) -> str { j("'id': ${p.id}, 'project_id': 11, 'sha': '${p.sha}', 'status': '${p.status}', 'source': '${p.source}', 'ref': '${p.ref}', 'web_url': 'https://gitlab.com/p/${p.id}'") }
+
+priv fn job(name: str = "test", status: str = "success", optional: bool = false) -> str { j("'name': '$name', 'status': '$status', 'allow_failure': $optional, 'web_url': 'https://gitlab.com/j/$name'") }
+
+/// A job that starts the pipeline `id`, and how that one ends.
+pub fn bridge(name: str, child: str, id: u64, optional: bool = false, status: str = "success", project: u64 = 11) -> str {
+    j("'name': '$name', 'status': '$status', 'allow_failure': $optional, 'web_url': 'https://gitlab.com/b/$name', 'downstream_pipeline': {'id': $id, 'project_id': $project, 'status': '$child'}")
+}
+
+pub struct Mr {
+    /// Empty for none.
+    pipe: str = "{\"id\":70,\"project_id\":11,\"sha\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"status\":\"success\",\"source\":\"merge_request_event\",\"ref\":\"refs/merge-requests/5/head\",\"web_url\":\"https://gitlab.com/p/70\"}"
+    jobs: Vec<str> = ["{\"name\":\"test\",\"status\":\"success\",\"allow_failure\":false,\"web_url\":\"https://gitlab.com/j/test\"}"]
+    status: str = "mergeable"
+    head: str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    talks: Vec<str> = []
+    reviewers: Vec<str> = []
+    /// More fields of the merge request.
+    more: str = ""
+    /// More answers, by path.
+    routes: str = ""
+}
+
+/// All that a watch of the merge request reads.
+pub fn gl(m: Mr = Mr {}) -> str {
+    let mr = with(j("""
+        'iid': 5, 'state': 'opened', 'draft': false, 'web_url': '$GL_URL', 'sha': '${m.head}', 'merge_commit_sha': null, 'squash_commit_sha': null,
+        'target_branch': 'main', 'detailed_merge_status': '${m.status}', 'head_pipeline': ${if m.pipe.is_empty() { "null" } else { m.pipe.clone() }}
+        """), m.more)
+    let step = j("""
+        'user': {'username': 'me'}, '$MR': $mr, '$MR/reviewers': ${list(m.reviewers)}, '$MR/discussions': ${list(m.talks)}, '$MR/pipelines': [], '$MR/award_emoji': [],
+        '$P/members/all': [{'id': 1, 'username': 'dev', 'access_level': 30}, {'id': 2, 'username': 'guest', 'access_level': 10}, {'id': 3, 'username': 'project_9_bot_ab12', 'access_level': 20}, {'id': 4, 'username': 'human-bot', 'access_level': 20}],
+        'users/3': {'username': 'project_9_bot_ab12', 'bot': true}, 'users/4': {'username': 'human-bot', 'bot': false}
+        """)
+    if !m.pipe.is_empty() {
+        let id = text_of(at(parse(m.pipe) catch { Wrong { .. } => .Null }, "id"))
+        step = with(step, "'projects/11/pipelines/$id/jobs': ${list(m.jobs)}, 'projects/11/pipelines/$id/bridges': []")
+    }
+    with(step, m.routes)
+}
+
+/// A merge request whose pipeline still runs.
+priv fn running(talks: Vec<str> = [], more: str = "", status: str = "ci_still_running") -> str { gl(pipe: pipe(status: "running"), jobs: [job("test", "running")], status: status.clone(), talks: talks.clone(), more: more.clone()) }
+
+/// A discussion with one note.
+priv fn talk(id: u64, login: str = "dev", more: str = "") -> str {
+    let user: u64 = match login {
+        "dev" => 1
+        "guest" => 2
+        "project_9_bot_ab12" => 3
+        "human-bot" => 4
+        _ => 77
+    }
+    "{\"notes\":[${with(j("'id': $id, 'body': 'hi', 'author': {'id': $user, 'username': '$login'}, 'created_at': '2026-01-02T03:04:05.123+03:00', 'system': false"), more)}]}"
+}
+
+const OPEN_THREAD: str = "'resolvable': true, 'resolved': false"
+
+priv fn commit(sha: str, parents: str) -> str { "'projects/11/repository/commits/$sha': {'id': '$sha', 'parent_ids': [$parents]}" }
+
+pub fn gitlab(mut s: Show) needs { World } fails { Wrong } {
+    gl_pipelines(mut s)?
+    gl_people(mut s)?
+    gl_ends(mut s)?
+}
+
+priv fn gl_pipelines(mut s: Show) needs { World } fails { Wrong } {
+    if s.takes("gl_ready") { s.gl([gl()])?.expect(0, "ready", "", "'head': '$A'")? }
+    if s.takes("gl_old_pipeline_never_readies_new_head") {
+        let old = commit(A, "'$C'")
+        s.gl([gl(head: B, status: "ci_must_pass", routes: old.clone())], args: ["--timeout", "500ms"])?.expect(3, "timeout", "pipeline_outdated pipeline_missing", "'head': '$B'")?
+        let r = s.gl([gl(head: B, routes: old.clone())])?
+        r.expect(0, "ready", "pipeline_outdated no_checks_observed", "'head': '$B'")?
+        check(r.ms >= 150, "it did not wait for checks to appear")?
+        s.gl([gl(head: B, routes: old.clone()), gl(pipe: pipe(sha: B, id: 71), head: B)])?.expect(0, "ready", "", "'head': '$B'")?
+    }
+    if s.takes("gl_merged_result_pipeline") {
+        for kind in ["merge", "train"] { s.gl([gl(pipe: pipe(sha: M, ref: "refs/merge-requests/5/$kind"), routes: commit(M, "'$C', '$A'"))])?.expect(0, "ready", "")? }
+    }
+    if s.takes("gl_later_commit_is_not_a_merged_result") {
+        for ref in ["topic", "refs/merge-requests/5/head", "refs/merge-requests/55/merge"] {
+            let later = pipe(sha: B, source: "push", ref: ref.clone())
+            s.gl([gl(pipe: later.clone(), routes: commit(B, "'$A'"))])?.expect(0, "ready", "pipeline_outdated no_checks_observed")?
+            s.gl([gl(pipe: later, status: "ci_must_pass", routes: commit(B, "'$A'"))], args: ["--timeout", "500ms"])?.expect(3, "timeout", "pipeline_outdated pipeline_missing")?
+        }
+        s.gl([gl(pipe: pipe(sha: B, ref: "refs/merge-requests/5/merge"), routes: commit(B, "'$C'"))])?.expect(0, "ready", "pipeline_outdated no_checks_observed")?
+    }
+    if s.takes("gl_skipped_child_is_told") { s.gl([gl(routes: "'$DOWN': [${bridge("child", "skipped", 71)}]")])?.expect(0, "ready", "pipeline_skipped")? }
+    if s.takes("gl_retry_and_manual_jobs") {
+        s.gl([gl(pipe: pipe(status: "failed"), jobs: [job("test", "failed")], status: "ci_must_pass")])?.expect(1, "attention", "check_failed check_failed")?
+        s.gl([running(), gl()])?.expect(0, "ready", "")?
+        s.gl([gl(pipe: pipe(status: "manual"), jobs: [job(), job("deploy", "manual")], status: "ci_must_pass")])?.expect(1, "attention", "manual_action manual_action")?
+        s.gl([gl(jobs: [job(), job("deploy", "manual", true), job("flaky", "failed", true)])])?.expect(0, "ready", "optional_check_failed")?
+    }
+    if s.takes("gl_child_pipelines") {
+        s.gl([family("success")])?.expect(0, "ready", "")?
+        s.gl([family("failed")])?.expect(1, "attention", "check_failed")?
+        s.gl([family("running")], args: ["--timeout", "500ms"])?.expect(3, "timeout", "check_pending")?
+        s.gl([with(family("running"), "'projects/11/pipelines/71/bridges': $GL_ABSENT"), gl()])?.expect(0, "ready", "")?
+    }
+    if s.takes("gl_child_pipelines_have_an_end") {
+        s.gl([gl(routes: std.text.join(["'projects/11/pipelines/$n/bridges': [${bridge("c$n", "success", n + 1)}]" for n in 70u64..140], ", "))])?.stops("more child pipelines")?
+    }
+    if s.takes("gl_an_optional_trigger_covers_what_it_starts") {
+        for optional in [true, false] {
+            let tree = "'$DOWN': [${bridge("canary", "success", 71, optional)}], 'projects/11/pipelines/71/bridges': [${bridge("nested", "failed", 72, false, "failed")}], 'projects/11/pipelines/72/bridges': []"
+            s.gl([gl(routes: tree)])?.expect(if optional { 0 } else { 1 }, if optional { "ready" } else { "attention" }, if optional { "optional_check_failed" } else { "check_failed" })?
+        }
+    }
+    if s.takes("gl_hidden_jobs_are_a_note") {
+        let jobs = "projects/11/pipelines/70/jobs"
+        for hidden in [jobs.clone(), DOWN] {
+            s.gl([gl(routes: "'$hidden': $GL_DENIED")])?.expect(0, "ready", "workflows_hidden")?
+            s.gl([gl(pipe: pipe(status: "failed"), status: "ci_must_pass", routes: "'$hidden': $GL_DENIED")])?.expect(1, "attention")?
+        }
+        s.gl([gl(routes: "'$jobs': $GL_ABSENT"), gl()], cmd: ONCE, fast: false)?.expect(0, "ready", "")?
+        s.gl([ended(M, "merge_commit_sha", "'$P/pipelines?sha=$M&ref=main': $GL_DENIED")])?.expect(0, "no_runs_observed", "workflows_hidden")?
+    }
+    if s.takes("gl_missing_pipeline") {
+        s.gl([gl(pipe: "", status: "ci_must_pass")], args: ["--timeout", "500ms"])?.expect(3, "timeout", "pipeline_missing")?
+        s.gl([gl(pipe: "")])?.expect(0, "ready", "no_checks_observed")?
+        s.gl([gl(pipe: "", routes: "'$MR/pipelines': [${pipe(status: "created")}]")], args: ["--timeout", "500ms"])?.expect(3, "timeout", "pipeline_starting")?
+        s.gl([gl(pipe: "", routes: "'$MR/pipelines': $GL_DENIED")])?.expect(1, "attention", "requirements_unknown no_checks_observed")?
+    }
+    if s.takes("gl_skipped_pipeline_is_not_a_pass") {
+        s.gl([gl(pipe: pipe(status: "skipped"), jobs: [job("test", "skipped")])])?.expect(0, "ready", "pipeline_skipped no_checks_observed")?
+        s.gl([gl(pipe: pipe(status: "skipped"), jobs: [], status: "ci_must_pass")])?.expect(1, "attention", "rules_unmet pipeline_skipped no_checks_observed")?
+        s.gl([ended(M, "merge_commit_sha", "'$P/pipelines?sha=$M&ref=main': [${pushed("skipped", 80)}]")])?.expect(0, "no_runs_observed")?
+    }
+    if s.takes("gl_merge_status") {
+        for (state, code) in [("conflict", "conflicts"), ("need_rebase", "behind_base"), ("not_approved", "review_required"), ("security_policy_violations", "merge_blocked"), ("discussions_not_resolved", "merge_blocked")] { s.gl([gl(status: state.clone())])?.expect(1, "attention", code)? }
+        s.gl([gl(more: "'detailed_merge_status': null")])?.expect(1, "attention", "merge_blocked")?
+        s.gl([gl(pipe: pipe(status: "running"), jobs: [], status: "conflict")])?.expect(1, "attention", "conflicts")?
+        s.gl([gl(status: "checking")], args: ["--timeout", "400ms"])?.expect(3, "timeout", "merge_state_computing")?
+        s.gl([gl(status: "draft_status", more: "'draft': true")])?.expect(1, "attention", "draft")?
+    }
+    if s.takes("gl_head_change") {
+        let new = gl(pipe: pipe(sha: B, id: 71), head: B)
+        let r = s.gl([gl(pipe: pipe(status: "running")), new.clone()])?
+        r.expect(1, "head_changed", "", "'previous': '$A', 'head': '$B'")?
+        s.gl([new], args: ["--since", r.cursor()])?.expect(0, "ready", "", "'head': '$B'")?
+        s.gl([gl(pipe: pipe(sha: C, id: 72), head: C)], args: ["--since", r.cursor()])?.expect(1, "head_changed", "", "'previous': '$B', 'head': '$C'")?
+    }
+}
+
+/// A pipeline that starts one child, which ends like this.
+priv fn family(child: str) -> str { gl(routes: "'$DOWN': [${bridge("child", child, 71)}], 'projects/11/pipelines/71/bridges': []") }
+
+priv fn reviewer(login: str, state: str, id: str = "") -> str { j("'state': '$state', 'user': {${if id.is_empty() { "" } else { "'id': $id, " }}'username': '$login'}") }
+
+priv fn gl_people(mut s: Show) needs { World } fails { Wrong } {
+    if s.takes("gl_hidden_reviewers_hold_ready") {
+        s.gl([gl(more: "'reviewers': [{'username': 'dev'}]", routes: "'$MR/reviewers': $GL_ABSENT")])?.expect(1, "attention", "reviews_hidden")?
+        s.gl([gl(more: "'reviewers': []", routes: "'$MR/reviewers': $GL_ABSENT")])?.expect(0, "ready", "reviews_hidden")?
+        s.gl([gl(routes: "'$MR/reviewers': $GL_ABSENT")])?.expect(0, "ready", "reviews_hidden")?
+    }
+    if s.takes("gl_thread_on_a_deleted_line_has_a_place") {
+        let r = s.gl([gl(talks: [talk(1, "dev", "$OPEN_THREAD, 'position': {'old_path': 'a.c', 'new_path': 'b.c', 'old_line': 4, 'new_line': null}")])])?
+        r.expect(1, "attention", "unresolved_thread")?
+        same(r.get("reasons.0.detail"), "dev, a.c:4")?
+    }
+    if s.takes("gl_reviews_and_feedback") {
+        s.gl([gl(reviewers: [reviewer("dev", "requested_changes")])])?.expect(1, "attention", "changes_requested")?
+        s.gl([gl(reviewers: [reviewer("dev", "unreviewed")])])?.expect(1, "attention", "review_requested")?
+        s.gl([gl(reviewers: [reviewer("project_9_bot_ab12", "unreviewed", "3")])])?.expect(0, "ready", "bot_reviewing")?
+        let r = s.gl([gl(talks: [talk(1, "dev", "$OPEN_THREAD, 'position': {'new_path': 'a.c', 'new_line': 9}")])])?
+        r.expect(1, "attention", "unresolved_thread")?
+        same(r.get("reasons.0.detail"), "dev, a.c:9")?
+        s.gl([gl(talks: [talk(1, "stranger", OPEN_THREAD)])])?.expect(1, "attention", "untrusted_thread")?
+        let r = s.gl([running(), running([talk(1)])])?
+        r.expect(1, "attention", "feedback")?
+        check(r.get("reasons.0.url").ends_with("#note_1"), r.out)?
+        s.gl([running(), running([talk(1)], "", "security_policy_violations")])?.expect(1, "attention", "feedback merge_blocked")?
+        s.gl([running(), running([talk(2, "dev", "'body': 'requested changes', 'system': true")])])?.expect(1, "attention", "feedback")?
+        s.gl([running(), gl(talks: [talk(2, "dev", "'body': 'approved this merge request', 'system': true")])])?.expect(0, "ready", "")?
+        s.gl([running(), running([talk(5, "project_9_bot_ab12")])])?.expect(1, "attention", "feedback")?
+        let r = s.gl([running(), gl(talks: [talk(6, "fake-bot"), talk(7, "human-bot")])])?
+        r.expect(0, "ready", "")?
+        same("${at(r.json, "unread").len()}", "2")?
+        let r = s.gl([running(), gl(talks: [talk(3, "guest"), talk(4, "dev", "'body': 'added 1 commit', 'system': true")])])?
+        r.expect(0, "ready", "")?
+        same("${at(r.json, "unread").len()}", "1")?
+    }
+    if s.takes("gl_long_lists") {
+        let second = "'$MR/discussions?page=2': [${talk(500, "dev", OPEN_THREAD)}]"
+        let r = s.gl([gl(talks: [talk(n) for n in 0u64..100], routes: second.clone())])?
+        r.expect(1, "attention", "unresolved_thread")?
+        check(r.calls.contains("$MR/discussions?page=2"), "it did not read the second page")?
+        let r = s.gl([gl(talks: [talk(1)], routes: second.clone())])?
+        r.expect(1, "attention", "unresolved_thread")?
+        same("${r.reads("members")}", "1")?
+        let r = s.gl([gl()])?
+        r.expect(0, "ready", "")?
+        same("${r.reads("members")}", "0")?
+    }
+    if s.takes("gl_names_the_real_blocker") {
+        let open = talk(1, "dev", OPEN_THREAD)
+        s.gl([gl(status: "requested_changes")])?.expect(1, "attention", "changes_requested")?
+        s.gl([gl(status: "requested_changes", reviewers: [reviewer("dev", "requested_changes", "1")])])?.expect(1, "attention", "changes_requested")?
+        s.gl([gl(status: "discussions_not_resolved", talks: [open])])?.expect(1, "attention", "unresolved_thread")?
+        s.gl([gl(status: "discussions_not_resolved")])?.expect(1, "attention", "merge_blocked")?
+        s.gl([running([], "'has_conflicts': true")])?.expect(1, "attention", "conflicts")?
+        s.gl([gl(status: "checking", more: "'has_conflicts': true"), gl()])?.expect(0, "ready", "")?
+        s.gl([gl(talks: [talk(1, "GitLabDuo", OPEN_THREAD)])])?.expect(1, "attention", "unresolved_thread")?
+    }
+    if s.takes("gl_a_name_does_not_make_a_bot") {
+        s.gl([gl(reviewers: [reviewer("human-bot", "unreviewed", "4")])])?.expect(1, "attention", "review_requested")?
+        s.gl([gl(reviewers: [j("'state': 'unreviewed', 'user': {'username': 'review-bot', 'bot': false}")])])?.expect(1, "attention", "review_requested")?
+        s.gl([gl(routes: "'$MR/award_emoji': [{'name': 'eyes', 'user': {'id': 4, 'username': 'human-bot'}, 'created_at': '$T0'}]")])?.expect(0, "ready", "")?
+    }
+    if s.takes("gl_hidden_members") {
+        s.gl([gl(talks: [talk(1)], routes: "'$P/members/all': $GL_DENIED")])?.expect(1, "attention", "members_hidden")?
+        s.gl([gl(reviewers: [reviewer("GitLabDuo", "review_failed")])])?.expect(0, "ready", "review_failed")?
+        s.gl([gl(pipe: pipe(status: "failed"), jobs: [], reviewers: [reviewer("GitLabDuo", "review_failed")])])?.expect(1, "attention", "check_failed review_failed")?
+    }
+    if s.takes("gl_bots_and_auto_merge") {
+        let dated = "'$P/repository/commits/$A': {'id': '$A', 'committed_date': '$T0'}"
+        for (login, when, more, codes) in [("review-bot", T0, dated.clone(), "bot_reviewing"), ("review-bot", "2026-01-01T00:00:00Z", dated.clone(), ""), ("dev", T0, "", "")] {
+            let seen = "'$MR/award_emoji': [{'name': 'eyes', 'user': {'id': 3, 'username': '$login'}, 'created_at': '$when'}, {'name': 'thumbsup', 'user': {'username': 'x-bot'}, 'created_at': '$T0'}]"
+            s.gl([gl(routes: if more.is_empty() { seen } else { "$more, $seen" })])?.expect(0, "ready", codes)?
+        }
+        s.gl([gl(more: "'merge_when_pipeline_succeeds': true")], args: ["--timeout", "500ms"])?.expect(3, "timeout", "auto_merge")?
+        let r = s.repo("https://gitlab.com/group/sub/tool.git")?
+        r.mine("ship.bot.project_9_bot_ab12.pending", "reviewing")
+        s.gl([gl(routes: dated.clone()), gl(talks: [talk(1, "project_9_bot_ab12", "'body': 'Reviewing now', 'created_at': '$T0'")], routes: dated.clone())], at: r.here())?.expect(0, "ready", "bot_reviewing")?
+        s.gl([gl(pipe: pipe(status: "running"), routes: dated.clone()), gl(talks: [talk(1, "project_9_bot_ab12", "'body': 'two problems', 'created_at': '$T0'")], routes: dated.clone())], at: r.here())?.expect(1, "attention", "feedback")?
+    }
+}
+
+/// A pipeline that a push to main started.
+priv fn pushed(status: str, id: u64, sha: str = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4") -> str { pipe(status: status.clone(), id: id, sha: sha.clone(), source: "push", ref: "main") }
+
+/// A merge request that landed as `sha`, which `field` names.
+priv fn ended(sha: str, field: str, routes: str) -> str {
+    gl(more: "'state': 'merged'${if field.is_empty() { "" } else { ", '$field': '$sha'" }}", routes: "'$P/repository/commits/$sha': {'id': '$sha', 'web_url': 'https://gitlab.com/c'}, $routes")
+}
+
+priv fn gl_ends(mut s: Show) needs { World } fails { Wrong } {
+    if s.takes("gl_feedback_survives_the_end") { s.gl([running(), gl(talks: [talk(9)], more: "'state': 'closed'")])?.expect(1, "closed", "feedback")? }
+    if s.takes("gl_merge_follows_target_branch") {
+        let none = "'$P/pipelines/80/bridges': [], '$P/pipelines/81/bridges': []"
+        let on = "'$P/pipelines?sha=$M&ref=main'"
+        s.gl([gl(pipe: pipe(status: "running")), ended(M, "merge_commit_sha", "$none, $on: [${pushed("success", 80)}]")])?.expect(0, "runs_passed", "", "'landed': '$M'")?
+        s.gl([ended(M, "merge_commit_sha", "$none, $on: [${pushed("failed", 80)}]")])?.expect(1, "runs_failed", "*", "'landed': '$M'")?
+        s.gl([ended(M, "merge_commit_sha", "$none, $on: [${pushed("failed", 80)}, ${pushed("success", 81)}]")])?.expect(0, "runs_passed")?
+        s.gl([ended(C, "squash_commit_sha", "'$P/pipelines?sha=$C&ref=main': []")])?.expect(0, "no_runs_observed", "*", "'landed': '$C'")?
+        s.gl([ended(A, "", "'$P/pipelines?sha=$A&ref=main': [${pipe()}], '$P/pipelines/70/bridges': []")])?.expect(0, "no_runs_observed", "*", "'landed': '$A'")?
+        let first = "$on: [${pushed("success", 80)}], '$P/pipelines/80/bridges': [${bridge("deploy", "success", 90)}]"
+        for (nested, code, end, codes) in [
+            ("", 0u8, "runs_passed", "")
+            (bridge("nested", "failed", 91), 1u8, "runs_failed", "check_failed")
+            ("${bridge("optional", "failed", 91, true)}, ${bridge("elsewhere", "failed", 91, false, "success", 99)}", 0u8, "runs_passed", "*")
+        ] { s.gl([ended(M, "merge_commit_sha", "$first, '$P/pipelines/90/bridges': [$nested], '$P/pipelines/91/bridges': []")])?.expect(code, end, codes)? }
+    }
+    if s.fakes("gl_self_hosted_tokens") {
+        let f = Forge { host: "gitlab.corp.example", url: "https://gitlab.corp.example/group/sub/tool/-/merge_requests/5/diffs?x=1#note", ..gl_forge() }
+        let r = s.go(f, [gl()], env: ["GITLAB_TOKEN=s"])?
+        r.expect(0, "ready")?
+        r.every_client_has("'GH_PROMPT_DISABLED': '1', 'GITLAB_TOKEN': 's'")?
+        s.go(f, [gl()], env: ["GITLAB_HOST=https://gitlab.corp.example/"], known: .Some([]))?.expect(0, "ready")?
+        s.go(f, [gl()], env: ["GITLAB_TOKEN=s"], known: .Some([]))?.reads_nothing()?
+    }
+    if s.fakes("gl_hostile_shas") {
+        for bad in ["aaaa\\n  - fake\\u001b[31m", ":fullpath", "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"] {
+            for step in [gl(more: "'state': 'merged', 'merge_commit_sha': '$bad'"), gl(pipe: pipe(sha: bad.clone(), ref: "refs/merge-requests/5/merge"))] {
+                let r = s.gl([step.clone()], json: false)?
+                check(r.code == 2 && r.refused.is_empty() && !r.out.contains("\u{1b}") && !r.err.contains("\u{1b}") && !r.out.contains("fake"), "${r.out} ${r.err}")?
+            }
+        }
+        s.gh([gh(pull(A, [], "'state': 'MERGED', 'mergeCommit': {'oid': '{owner}'}"))])?.stops()?
+    }
+    if s.fakes("gl_malformed_input") {
+        for junk in ["", "{", "null", "[]", "{\"iid\":5}"] { s.gl([gl(routes: "'$MR': {'_exit': 0, '_out': ${quoted(junk)}}")])?.stops()? }
+        let r = s.gl([gl()])?
+        r.expect(0, "ready")?
+        s.gl(["{}"], args: ["--since", r.cursor().replace("v1.", "v2.")])?.reads_nothing()?
+    }
+}

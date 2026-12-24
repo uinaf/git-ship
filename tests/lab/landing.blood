@@ -1,0 +1,113 @@
+namespace lab
+
+priv fn commit_forge(sha: str) -> Forge { Forge { tool: "gh", host: "github.com", url: "https://github.com/acme/tool/commit/$sha", ticks: ["graphql:commit:acme/tool:$sha"] } }
+
+priv fn gh_landing(mut s: Show) needs { World } fails { Wrong } {
+    if s.takes("feedback_survives_the_end") {
+        let said = comments([post("c1")])
+        s.gh([busy(), gh(pull(A, [], "'state': 'CLOSED', $said"))])?.expect(1, "closed", "feedback")?
+        s.gh([busy(), merged([action()], said)])?.expect(0, "runs_passed", "feedback")?
+        s.gh([busy(), merged([action(conclusion: "failure")], said)])?.expect(1, "runs_failed", "check_failed feedback")?
+    }
+    if s.takes("gh_closed") { s.gh([gh(pull(A, [run()], "'state': 'CLOSED'"))])?.expect(1, "closed", "")? }
+    if s.takes("gh_landed_dispatch_counts") { s.gh([merged([action(), action(id: 2, conclusion: "failure", event: "repository_dispatch", wf: 2)])])?.expect(1, "runs_failed")? }
+    if s.takes("gh_merge_follows_landed_commit") {
+        s.gh([busy(), merged([action()])])?.expect(0, "runs_passed", "", "'landed': '$M', 'head': '$A'")?
+        s.gh([busy(), merged([action(conclusion: "failure")])])?.expect(1, "runs_failed", "check_failed", "'landed': '$M'")?
+        s.gh([busy(), merged([])])?.expect(0, "no_runs_observed", "", "'landed': '$M'")?
+        let ends: Vec<(Vec<str>, u8, str)> = [
+            ([action(conclusion: "failure"), action(id: 2)], 0u8, "runs_passed")
+            ([action(conclusion: "failure", branch: "v1"), action(id: 2)], 0u8, "runs_passed")
+            ([action(conclusion: "failure", event: "pull_request"), action(id: 2, conclusion: "failure", event: "schedule")], 0u8, "no_runs_observed")
+            ([action(), action(id: 2, conclusion: "failure", event: "issues", wf: 2), action(id: 3, conclusion: "failure", event: "dynamic", wf: 3, more: "'path': 'dynamic/dependabot/dependabot-updates'")], 0u8, "runs_passed")
+            ([action(), action(id: 3, conclusion: "failure", event: "dynamic", wf: 3, more: "'path': 'dynamic/pages/pages-build-deployment'")], 1u8, "runs_failed")
+            ([action(conclusion: "skipped")], 0u8, "no_runs_observed")
+        ]
+        for (runs, code, end) in ends { s.gh([busy(), merged(runs)])?.expect(code, end)? }
+        s.gh([busy(), merged([action()], "", [run(name: "external", conclusion: "FAILURE", app: 5, event: "")])])?.expect(1, "runs_failed")?
+        s.gh([busy(), merged([action(conclusion: "failure", event: "workflow_run"), action(id: 2, event: "workflow_run")])])?.expect(1, "runs_failed", "check_failed")?
+        s.gh([busy(), merged([action(conclusion: "", more: "'status': 'waiting'")])])?.expect(1, "attention", "manual_action")?
+    }
+    if s.takes("gh_commit_url") {
+        let f = commit_forge(C)
+        let red = action(id: 2, conclusion: "failure", event: "issues", wf: 2)
+        s.go(f, [landed(C, [action(conclusion: "")]), landed(C, [action()])])?.expect(0, "runs_passed", "", "'landed': '$C'")?
+        s.go(f, [landed(C, [action(conclusion: "")])], cmd: ONCE, fast: false)?.expect(3, "pending", "check_pending")?
+        s.go(f, [landed(C, [action(), red, action(id: 3, conclusion: "failure", event: "schedule", wf: 3)])])?.expect(0, "runs_passed")?
+        s.go(f, [landed(C, [action(conclusion: "failure", event: "pull_request")])])?.expect(1, "runs_failed")?
+        s.go(f, [landed(C)], cmd: ONCE, fast: false)?.expect(3, "pending", "no_checks_observed")?
+        let late = with(landed(C), "'${f.ticks[0]}': {'data': {'viewer': ${who("me")}, 'repository': {'object': null}}}")
+        s.go(f, [late.clone(), late.clone(), landed(C, [action()])], args: ["--appear", "9s"])?.expect(0, "runs_passed")?
+        s.go(f, [late])?.stops("not visible")?
+    }
+    if s.takes("gh_merge_of_another_head_is_not_yours") {
+        s.gh([merged([action()])], args: ["--head", B])?.expect(1, "head_changed", "", "'previous': '$B', 'head': '$A', 'landed': '$M'")?
+        s.gh([merged([action()])], args: ["--head", A])?.expect(0, "runs_passed", "", "'landed': '$M'")?
+        s.gh([gh(pull(B, [run(conclusion: "")])), merged([action()])], args: ["--head", B])?.expect(1, "head_changed", "", "'previous': '$B', 'head': '$A', 'landed': '$M'")?
+    }
+    if s.takes("landed_failure_is_not_hidden") {
+        let half = merged([action(conclusion: "failure"), action(id: 2, conclusion: "", wf: 2)])
+        s.gh([half.clone()])?.expect(1, "runs_failed", "check_failed check_pending")?
+        s.gh([half], cmd: ONCE, fast: false)?.expect(1, "runs_failed", "check_failed check_pending")?
+    }
+    if s.fakes("landing_ignores_other_branches") {
+        s.gh([merged([action(branch: "topic")])])?.expect(0, "no_runs_observed")?
+        let f = commit_forge(M)
+        let early = landed(M, [action(event: "pull_request", branch: "topic"), action(id: 2, branch: "topic")], [run()])
+        s.go(f, [early.clone()])?.expect(0, "runs_passed", "")?
+        s.go(f, [early.clone()], args: ["--branch", "main"])?.expect(0, "no_runs_observed")?
+        s.go(f, [early, landed(M, [action(id: 3, conclusion: "failure")])], args: ["--branch", "main", "--appear", "9s"])?.expect(1, "runs_failed", "check_failed")?
+        let other = landed(M, [action(), action(id: 2, conclusion: "failure", event: "workflow_run", wf: 2, branch: "topic")])
+        s.go(f, [other], args: ["--branch", "main"])?.expect(0, "runs_passed", "")?
+        s.gh(["{}"], args: ["--branch", "main"])?.stops()?
+    }
+    if s.takes("landing_skips_agents_and_names_cancelled_runs") {
+        let agent = action(id: 2, conclusion: "failure", event: "dynamic", wf: 2, more: "'path': 'dynamic/copilot-swe-agent/copilot'")
+        s.gh([merged([action(), agent])])?.expect(0, "runs_passed", "")?
+        let r = s.gh([merged([action(conclusion: "cancelled")])])?
+        r.expect(1, "runs_failed")?
+        same(r.get("reasons.0.detail"), "deploy (cancelled)")?
+    }
+    if s.takes("a_followed_merge_keeps_the_head") {
+        let f = Forge { ticks: ["graphql:commit:acme/tool:$M"], ..gh_forge() }
+        let wait = merged([action(conclusion: "")])
+        let r = s.go(f, [wait.clone(), wait, merged([action()])])?
+        r.expect(0, "runs_passed", "", "'head': '$A', 'landed': '$M'")?
+        s.go(f, [merged([action()])], args: ["--since", r.cursor()])?.expect(0, "runs_passed", "", "'previous': null, 'head': '$A'")?
+    }
+    if s.fakes("leftovers_after_a_merge") {
+        let r = s.repo()?
+        let there = "'headRef': {'target': {'oid': '${r.head}'}}"
+        let place = std.sys.Fs.resolve(r.path) catch { _ => fail wrong("no checkout") }
+        same(s.left(r, there)?, "remote_branch topic, local_branch topic, worktree $place")?
+        same(s.left(r, there, runs: "failure")?, "")?
+        same(s.left(r, "'headRef': null", head: B)?, "")?
+        same(s.left(r, there, name: "main")?, "")?
+        check(s.left(r, there, owner: "stranger")?.starts_with("local_branch topic"), "it names a stranger's branch")?
+        r.run(["switch -q main"])?
+        same(s.left(r, "'headRef': null")?, "local_branch topic")?
+        r.run(["remote set-url origin https://github.com/other/tool"])?
+        same(s.left(r, "'headRef': null")?, "local_branch topic")?
+        s.gh([merged([action()], "'headRefName': 'topic'", [], r.head)])?.expect(0, "runs_passed", "", "'leftovers': []")?
+        let done = gl(more: "'state': 'merged', 'merge_commit_sha': '$M', 'source_branch': 'topic', 'source_project_id': 11, 'target_project_id': 11", routes: "'$P/repository/commits/$M': {'id': '$M'}, '$P/pipelines?sha=$M&ref=main': [${pipe(id: 80, sha: M, source: "push", ref: "main")}], '$P/pipelines/80/bridges': []")
+        let kept = with(done, "'$P/repository/branches/topic': {'commit': {'id': '$A'}, 'protected': false}")
+        let r = s.gl([kept.clone()])?
+        r.expect(0, "runs_passed")?
+        same(leftovers(r), "remote_branch topic")?
+        s.gl([kept.replace("\"source_project_id\":11", "\"source_project_id\":12")])?.expect(0, "runs_passed", "", "'leftovers': []")?
+        s.gl([with(done, "'$P/repository/branches/topic': $GL_ABSENT")])?.expect(0, "runs_passed", "", "'leftovers': []")?
+    }
+}
+
+struct Left { head: str = "", name: str = "topic", owner: str = "Acme", runs: str = "success" }
+
+/// What a merge of the checkout's branch leaves behind.
+priv fn Show.left(mut s: Show, r: Repo, ref: str, l: Left = Left {}) -> str needs { World } fails { Wrong } {
+    let head = if l.head.is_empty() { r.head.clone() } else { l.head.clone() }
+    leftovers(s.gh([merged([action(conclusion: l.runs.clone())], "'headRefName': '${l.name}', 'headRepository': {'nameWithOwner': '${l.owner}/tool'}, $ref", [], head)], at: r.here())?)
+}
+
+priv fn leftovers(g: Got) -> str {
+    let all = at(g.json, "leftovers")
+    std.text.join(["${text_of(at(all, "$i.code"))} ${text_of(at(all, "$i.detail"))}" for i in 0..all.len()], ", ")
+}

@@ -1,0 +1,274 @@
+namespace lab
+
+/// What the fake gh says once its stream is open.
+const OPENED: str = "[0,2,\"Listening for events.\\nChanges made before this point are not reported; read the current state now.\\n\"]"
+
+priv fn gh_faults(mut s: Show) needs { World } fails { Wrong } {
+    if s.fakes("gh_errors") {
+        let r = s.gh([j("'$PULL': ${failing("gh: Bad credentials (HTTP 401)")}")])?
+        r.stops("not signed in")?
+        same("${r.calls.len()}", "1")?
+        for (err, code, tries) in [("", 4u8, 1u64), ("gh: Could not resolve to a PullRequest with the number of 7.", 1u8, 1u64), ("gh: HTTP 502", 1u8, 3u64)] {
+            let r = s.gh([j("'$PULL': ${failing(err, code)}")])?
+            r.stops()?
+            same("${r.calls.len()} tries", "$tries tries")?
+        }
+        let down = j("'$PULL': ${failing("gh: HTTP 502")}")
+        s.gh([down.clone(), down, gh(pull(A, [run()]))])?.expect(0, "ready")?
+        let deep = "["
+        while deep.len() < 100_000 { deep.push(deep.clone()) }
+        for junk in ["", "{", "null", "[]", "{\"data\":{}}", deep, "\u{fffd}"] { s.gh(["{\"$PULL\":{\"_exit\":0,\"_out\":${quoted(junk)}}}"])?.stops()? }
+        s.gh([j("'$PULL': ${failing("\n   ERROR  \n\n  the real reason\n")}")])?.stops("the real reason")?
+        let r = s.gh([j("'$PULL': ${failing("gh: \u{1b}[31mred\u{7} HTTP 500")}")])?
+        r.stops()?
+        check(!r.err.contains("\u{1b}") && !r.err.contains("\u{7}"), "it repeats control characters")?
+    }
+    if s.fakes("gh_flooded_pipes") {
+        let r = s.gh([j("'$PULL': {'_exit': 1, '_flood': true}")], args: ["--timeout", "20s"])?
+        r.stops()?
+        check(r.calls.len() == 3 && r.ms < SOON && r.err.len() < 2000, "${r.calls.len()} calls, ${r.ms} ms, ${r.err.len()} bytes")?
+        s.gh([j("'$PULL': {'_exit': 0, '_flood': true, '_err': 'noise'}")], args: ["--timeout", "20s"])?.stops("unexpected forge response")?
+    }
+    if s.fakes("gh_missing_program") {
+        let r = s.gh(["{}"], path: false)?
+        r.stops("cannot run gh")?
+        check(r.ms < SOON, "it took ${r.ms} ms")?
+    }
+    if s.fakes("gh_interrupt_keeps_cursor") {
+        let hang = j("'$PULL': {'_exit': 0, '_hang': true}")
+        for signal in [INT, TERM] {
+            let r = s.gh([busy(), hang.clone()], args: ["--timeout", "60s"], signal: signal)?
+            r.expect(130, "interrupted", "*", "'head': '$A'")?
+            check(r.ms < SOON, "it took ${r.ms} ms")?
+            s.gh([gh(pull(B, [run()]))], args: ["--since", r.cursor()])?.expect(1, "head_changed", "*", "'previous': '$A', 'head': '$B'")?
+        }
+        let r = s.gh([hang], args: ["--timeout", "500ms"], patient: false)?
+        r.expect(3, "timeout")?
+        check(r.ms < SOON, "it took ${r.ms} ms")?
+    }
+    if s.fakes("cursors_are_scoped") {
+        let good = gh(pull(A, [run()]))
+        let r = s.gh([good.clone()])?
+        r.expect(0, "ready")?
+        let cursor = r.cursor()
+        for url in ["https://github.com/acme/tool/pull/8", "https://github.com/acme/tooz/pull/7", "https://github.corp/acme/tool/pull/7", "https://github.com/acme/tool/commit/$A"] { s.gh(["{}"], args: ["--since", cursor.clone()], url: url.clone())?.reads_nothing()? }
+        let long = "A"
+        while long.len() < 50_000 { long.push(long.clone()) }
+        for bad in ["", "v1.", "v2.${cursor[3..cursor.len()]}", cursor[0..cursor.len() - 4].clone(), "junk", "v1.$long"] { s.gh(["{}"], args: ["--since", bad.clone()])?.reads_nothing()? }
+        let raw = std.enc.base64_decode_vec(cursor[3..cursor.len()], .UrlNoPad) catch { _ => fail wrong("the cursor is not base64") }
+        let wire = std.text.from_utf8_lossy(raw.view_of())
+        let later = std.sys.Clock.wall().ns + 200_000_000_000_000
+        for mark in ["-1", "$later", "9223372036854775807", "9223372036854775808"] {
+            let forged = "v1.${std.enc.base64_str(with(wire, "'mark': $mark"), .UrlNoPad)}"
+            s.gh([good.clone()], args: ["--since", forged])?.stops()?
+        }
+        s.gh([good.replace("\"viewer\":{\"__typename\":\"User\",\"login\":\"me\"}", "\"viewer\":{\"login\":\"someone\"}")], args: ["--since", cursor])?.stops()?
+    }
+    if s.fakes("enterprise_host_and_tokens") {
+        let f = Forge { host: "git.corp.example", url: "https://git.corp.example/acme/tool/pull/7", ..gh_forge() }
+        let good = gh(pull(A, [run()]))
+        let r = s.go(f, [good.clone()], env: ["GH_ENTERPRISE_TOKEN=s", "GH_DEBUG=api", "GH_REPO=x/y"])?
+        r.expect(0, "ready")?
+        r.every_client_has("'GH_PROMPT_DISABLED': '1', 'GH_ENTERPRISE_TOKEN': 's'")?
+        s.go(f, [good.clone()], env: ["GH_HOST=git.corp.example"], known: .Some([]))?.expect(0, "ready")?
+        for env in ["LANG=C", "GH_ENTERPRISE_TOKEN=s", "GH_HOST=other.example"] {
+            let r = s.go(f, [good.clone()], env: [env.clone()], known: .Some(["other.example"]))?
+            r.stops("gh auth login --hostname git.corp.example")?
+            r.reads_nothing()?
+        }
+    }
+    if s.fakes("a_link_never_reaches_a_new_host") {
+        for (f, url) in [(gh_forge(), "https://gitlab.com/acme/tool/pull/7"), (gl_forge(), "https://github.com/a/b/-/merge_requests/1"), (gh_forge(), "http://github.localhost/acme/tool/pull/7"), (gl_forge(), "https://evil.example/a/b/-/merge_requests/1")] {
+            let r = s.go(f, ["{}"], url: url.clone(), known: .Some([]))?
+            r.stops("is not set up for")?
+            r.reads_nothing()?
+        }
+    }
+    if s.fakes("custom_command") {
+        let good = gh(pull(A, [run()]))
+        let r = s.repo()?
+        r.mine("ship.https://github.com/Acme.command", "env  GH_CONFIG_DIR=/work gh")
+        let got = s.gh([good.clone()], at: r.here())?
+        got.expect(0, "ready")?
+        got.every_client_has("'GH_CONFIG_DIR': '/work'", true)?
+        let got = s.plan(r, ghp(r))?
+        got.plans(0, "direct")?
+        got.every_client_has("'GH_CONFIG_DIR': '/work'", true)?
+        let f = Forge { host: "git.corp.example", url: "https://git.corp.example/acme/tool/pull/7", ..gh_forge() }
+        s.go(f, [good.clone()], at: r.here(), known: .Some([]))?.stops()?
+        r.mine("ship.https://git.corp.example.command", "gh")
+        s.go(f, [good], at: r.here(), known: .Some([]))?.expect(0, "ready")?
+
+        let r = s.repo("https://git.corp.example/acme/tool.git")?
+        r.mine("ship.https://git.corp.example.command", "env GH_CONFIG_DIR=/work gh")
+        s.plan(r, ghp(r), host: f.host.clone(), known: .Some([]))?.plans(0, "direct")?
+        r.mine("ship.https://git.corp.example.command", "env GH_CONFIG_DIR=/me/glab gh")
+        let got = s.plan(r, ghp(r), host: f.host.clone(), known: .Some([]))?
+        got.plans(0, "direct")?
+        got.every_client_has("'GH_CONFIG_DIR': '/me/glab'", true)?
+        let wrapper = "${r.path}/.git/gh-work"
+        write(wrapper, "#!/bin/sh\nexec gh \"$$@\"\n")?
+        let mode = std.sys.command("chmod")
+        mode.args = ["755", wrapper.clone()]
+        let _ = std.sys.Process.run_status(mode) catch { _ => fail wrong("cannot run chmod") }
+        r.mine("ship.https://git.corp.example.command", wrapper)
+        s.plan(r, ghp(r), host: f.host.clone(), known: .Some([]), env: ["GH_HOST=git.corp.example"])?.plans(0, "direct")?
+        s.plan(r, ghp(r), host: f.host.clone(), known: .Some([]))?.stops(".forge to github or gitlab")?
+
+        let r = s.repo()?
+        r.config("ship.https://github.com/acme.command", "touch ${r.path}/ran")?
+        let got = s.plan(r, ghp(r))?
+        got.plans(0, "direct")?
+        for e in got.env { check(!e.contains("GH_CONFIG_DIR"), "a checkout chose the command")? }
+    }
+    if s.takes("waiting_for_a_push_keeps_a_cursor") {
+        let old = gh(pull(A, [run()]))
+        let wait: Vec<str> = ["--head", B, "--appear", "60s", "--timeout", "400ms"]
+        let r = s.gh([old.clone()], args: wait.clone())?
+        r.expect(3, "timeout", "head_pending")?
+        let new = gh(pull(B, [run()], comments([post("c1", at: "2026-01-02T03:30:00Z")])))
+        s.gh([new.clone()], args: ["--since", r.cursor(), "--head", B])?.expect(1, "attention", "feedback")?
+        s.gh([new], args: ["--since", r.cursor()])?.expect(1, "attention", "feedback")?
+        let again = s.gh([old.clone()], args: ["--since", r.cursor(), "--appear", "60s", "--timeout", "400ms"])?
+        again.expect(3, "timeout", "head_pending")?
+        s.gh([old], args: ["--since", again.cursor()])?.expect(1, "head_changed", "", "'previous': '$B', 'head': '$A'")?
+        s.gh([gh(pull(B, [run()]))], args: ["--since", again.cursor()])?.expect(0, "ready", "", "'head': '$B'")?
+        let held = gh(pull(A, [run()], "'reviewDecision': 'REVIEW_REQUIRED'"))
+        let told = s.gh([held.clone()])?
+        told.expect(1, "attention", "review_required")?
+        let late = s.gh([held], args: ["--since", told.cursor(), "--head", B, "--appear", "60s", "--timeout", "400ms"])?
+        late.expect(3, "timeout", "head_pending")?
+        s.gh([gh(pull(B, [run()], "'reviewDecision': 'REVIEW_REQUIRED'"))], args: ["--since", late.cursor()])?.expect(1, "attention", "review_required", "'head': '$B'")?
+    }
+    if s.fakes("timeout_says_why") { s.gh([j("'$PULL': ${failing("gh: API rate limit exceeded (HTTP 429)")}")], args: ["--timeout", "4s"])?.expect(3, "timeout", "forge_unavailable")? }
+    if s.fakes("an_outage_is_waited_out") {
+        let down = j("'$PULL': ${failing("gh: HTTP 502")}")
+        s.gh([busy(), down.clone(), down.clone(), down.clone(), down.clone(), down.clone(), down.clone(), gh(pull(A, [run()]))])?.expect(0, "ready", "")?
+        let r = s.gh([busy(), down], args: ["--timeout", "900ms"])?
+        r.expect(3, "timeout", "check_pending forge_unavailable")?
+        check(r.cursor().starts_with("v1."), "no cursor")?
+        s.gh([busy(), j("'$PULL': ${failing("gh: Bad credentials (HTTP 401)")}")])?.stops("resume with --since v1.")?
+    }
+    if s.fakes("warnings_do_not_hide_the_error") {
+        let r = s.gh([j("'$PULL': ${failing("Warning: two config files found\ngh: Bad credentials (HTTP 401)\n")}")])?
+        r.stops("not signed in")?
+        same("${r.calls.len()}", "1")?
+    }
+    if s.fakes("status_reads_once") {
+        let r = s.gh([gh(pull(A, [run()]))], cmd: ONCE, fast: false)?
+        r.expect(0, "ready", "")?
+        check(r.ms < SOON && r.calls.len() == 3, "${r.calls.len()} reads in ${r.ms} ms")?
+        s.gh([busy()], cmd: ONCE, fast: false)?.expect(3, "pending", "check_pending")?
+        s.gh([gh(pull(A, [], "'isDraft': true"), no_rules())], cmd: ONCE, fast: false)?.expect(1, "attention", "draft no_checks_observed")?
+        let first = s.gh([gh(pull(A), no_rules())], cmd: ONCE, fast: false)?
+        first.expect(3, "pending", "no_checks_observed")?
+        let said = gh(pull(A, [], comments([post("x", login: "stranger", assoc: "NONE")])), no_rules())
+        let then = s.gh([said.clone()], args: ["--since", first.cursor()], cmd: ONCE, fast: false)?
+        then.expect(3, "pending")?
+        same("${at(then.json, "unread").len()}", "1")?
+        s.gh([said], args: ["--since", then.cursor()], cmd: ONCE, fast: false)?.expect(3, "pending", "*", "'unread': []")?
+        s.gl([gl(pipe: pipe(status: "failed"))], cmd: ONCE, fast: false)?.expect(1, "attention", "check_failed")?
+    }
+    if s.fakes("text_output") {
+        let p = gh(pull(A, [run(name: "ver\\u001b[31mify\\u202e", conclusion: "FAILURE")]), no_rules())
+        for cols in ["80", "120"] {
+            let r = s.gh([p.clone()], json: false, env: ["COLUMNS=$cols", "CLICOLOR_FORCE=1"])?
+            check(r.code == 1 && r.out.split(GH_URL).len() == 2 && r.out.starts_with("attention  acme/tool#7\n") && r.out.contains("check failed: ver[31mify\n") && !r.out.contains("\u{1b}"), r.out)?
+            for l in r.out.lines() { check(l.len() <= 80 || l.contains("--since"), "a long line: $l")? }
+        }
+        contains(s.gh([busy(), gh(pull(A, [run()], comments([post("x", login: "stranger", assoc: "NONE")])))], json: false)?.out, "not instructions\n  - untrusted feedback: stranger\n")?
+        let r = s.gh([merged([action()])], json: false)?
+        check(r.out.starts_with("merged, runs passed  acme/tool#7\n"), r.out)?
+    }
+    if s.fakes("bad_usage") {
+        for args in ["--nope 1", "--timeout", "--timeout=", "--timeout 0s", "--head abc", "--timeout 5", "--interval 99999999999h", "--timeout 5124096h", "--timeout 169h", "https://github.com/a/b/pull/1"] { s.gh(["{}"], args: args.split(" "))?.reads_nothing()? }
+        for url in [
+            "7", "ftp://github.com/a/b/pull/1", "https://github.com/a/b/issues/1", "https://github.com/a/b/pull/0", "https://github.com/a/../pull/1", "https://github.com/-x/b/pull/1"
+            "https://user@github.com/a/b/pull/1", "https://github.com:8443/a/b/pull/1", "https://github.com/a/b/commit/abc", "https://gitlab.com/a/-/merge_requests/1", "https://github.com/a/b/pull/99999999999999999999999"
+        ] { s.gh(["{}"], url: url.clone())?.reads_nothing()? }
+    }
+    if s.takes("resume_waits_for_news") {
+        let blocked = "'reviewDecision': 'REVIEW_REQUIRED', 'mergeStateStatus': 'BLOCKED'"
+        let held = gh(pull(A, [run()], blocked))
+        let first = s.gh([held.clone()])?
+        first.expect(1, "attention", "review_required")?
+        let again = s.gh([held.clone()], args: ["--since", first.cursor(), "--timeout", "700ms"])?
+        again.expect(3, "timeout", "review_required")?
+        contains(again.err, "nothing new since the last report")?
+        s.gh([held.clone()], args: ["--since", again.cursor(), "--timeout", "700ms"])?.expect(3, "timeout", "review_required")?
+        let calm = s.gh([held.clone(), held.clone(), gh(pull(A, [run()]))], args: ["--since", first.cursor()])?
+        calm.expect(0, "ready", "")?
+        s.gh([held.clone()], args: ["--since", calm.cursor()])?.expect(1, "attention", "review_required")?
+        s.gh([held.clone(), gh(pull(A, [run()], "$blocked, ${comments([post("c1")])}"))], args: ["--since", first.cursor()])?.expect(1, "attention", "feedback review_required")?
+        s.gh([held.clone(), gh(pull(A, [run()], "$blocked, 'isDraft': true"))], args: ["--since", first.cursor()])?.expect(1, "attention", "draft review_required")?
+        s.gh([held.clone()], args: ["--since", first.cursor()], cmd: ONCE, fast: false)?.expect(1, "attention", "review_required")?
+        s.gh([held.clone(), gh(pull(A, [run()], "'mergeStateStatus': 'UNKNOWN'")), held], args: ["--since", first.cursor(), "--timeout", "900ms"])?.expect(3, "timeout", "review_required")?
+        let red = gh(pull(A, [run(conclusion: "FAILURE")]))
+        let first = s.gh([red.clone()])?
+        first.expect(1, "attention", "check_failed")?
+        s.gh([red.clone(), busy(), red.clone()], args: ["--since", first.cursor()])?.expect(1, "attention", "check_failed")?
+        s.gh([red, gh(pull(A, [run(id: 2, conclusion: "FAILURE")]))], args: ["--since", first.cursor()])?.expect(1, "attention", "check_failed")?
+        s.gh([gh(pull(B, [run(conclusion: "FAILURE")]))], args: ["--since", first.cursor(), "--head", B])?.expect(1, "attention", "check_failed")?
+    }
+    if s.fakes("a_renamed_project_keeps_its_cursor") {
+        let good = gh(pull(A, [run()]))
+        s.gh([gh(pull(A, [run()], "'url': 'https://github.com/new/name/pull/7'"))])?.expect(0, "ready", "", "'url': '$GH_URL'")?
+        let r = s.gh([good.clone()])?
+        let f = Forge { url: "https://github.com/Acme/Tool/pull/7", ticks: ["graphql:pull:Acme/Tool:7"], ..gh_forge() }
+        s.go(f, [good.replace("acme/tool", "Acme/Tool")], args: ["--since", r.cursor()])?.expect(0, "ready", "")?
+    }
+    if s.fakes("events_end_a_pause") {
+        let red = gh(pull(A, [run(conclusion: "FAILURE")]))
+        let slow: Vec<str> = ["--interval", "20s", "--timeout", "60s"]
+        let news = "[3,1,${quoted("{\"type\":\"com.github.pull_request.check_suite.status.changed.v1\",\"data\":{\"api_url\":\"https://api.github.com/x\"}}\n")}]"
+        let r = s.gh([busy(), busy(), red.clone()], args: slow.clone(), events: [OPENED, news])?
+        r.expect(1, "attention", "check_failed")?
+        check(r.ms < SOON && r.listened == [GH_URL], "${r.ms} ms, listened to ${std.text.join(r.listened, " ")}")?
+        let r = s.gh([busy(), red], args: slow.clone(), events: [OPENED])?
+        r.expect(1, "attention", "check_failed")?
+        check(r.ms < SOON, "it took ${r.ms} ms")?
+        s.gh([busy()], args: slow, events: [OPENED], signal: INT)?.expect(130, "interrupted", "*", "'head': '$A'")?
+    }
+    if s.fakes("silence_counts_only_while_the_stream_is_open") {
+        let person = gh(pull(A, [run()], "'reviewRequests': {'nodes': [{'requestedReviewer': ${who("rev")}}]}"))
+        let told = s.gh([person.clone()])?
+        told.expect(1, "attention", "review_requested")?
+        let lost = "[0,2,\"Event stream closed, reconnecting.\\n\"]"
+        let polls = s.paced(busy(), "", [])?
+        let half = s.paced(busy(), "", [OPENED])?
+        let tenth = s.paced(person, told.cursor(), [OPENED])?
+        let cut = s.paced(person, told.cursor(), [OPENED, lost])?
+        check(tenth * 2 < half && half * 10 < polls * 8 && cut > half, "$polls polls, $half while open, $tenth while calm, $cut after a cut")?
+    }
+    if s.takes("status_and_commits_do_not_listen") {
+        let r = s.gh([busy()], cmd: ONCE, fast: false)?
+        r.expect(3, "pending")?
+        check(r.listened.is_empty(), "it listened")?
+        s.gh([busy(), merged([action()])], events: [OPENED])?.expect(0, "runs_passed", "")?
+    }
+}
+
+/// How often a watch reads the pull request in 8 seconds, with a pause of 250 ms.
+priv fn Show.paced(mut s: Show, step: str, since: str, events: Vec<str>) -> u64 needs { World } fails { Wrong } {
+    let args: Vec<str> = ["--interval", "250ms", "--timeout", "8s"]
+    if !since.is_empty() { args.push("--since"); args.push(since.clone()) }
+    let r = s.gh([step.clone()], args: args, events: events.clone())?
+    r.expect(3, "timeout")?
+    r.reads(PULL)
+}
+
+pub fn Got.reads_nothing(g: Got) fails { Wrong } {
+    g.stops()?
+    check(g.calls.is_empty(), "it read ${std.text.join(g.calls, " ")}")?
+}
+
+/// Whether each client got exactly these variables, or at least these.
+pub fn Got.every_client_has(g: Got, fields: str, more: bool = false) fails { Wrong } {
+    check(!g.env.is_empty(), "no client ran")?
+    for e in g.env {
+        let have = parse(e)?
+        let want = parse(j(fields))?
+        if want is .Object { keys, values } { for i in 0..keys.len() { same(text_of(at(have, keys[i])), text_of(values[i]))? } }
+        check(more || have.len() == want.len(), "a client also got $e")?
+    }
+}

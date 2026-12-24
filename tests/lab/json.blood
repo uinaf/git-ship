@@ -1,0 +1,57 @@
+namespace lab
+
+pub struct Wrong { why: str }
+
+pub fn wrong(why: str) -> Wrong { Wrong { why: why.clone() } }
+
+/// JSON that no parser takes, so a broken fixture fails its scenario.
+priv fn broken(text: str) -> str { "broken fixture: $text" }
+
+/// An object from its fields, written with single quotes: `j("'id': 1")`. An apostrophe is `\\u0027`.
+pub fn j(fields: str) -> str { "{${fields.replace("'", "\"")}}" }
+
+pub fn quoted(text: str) -> str { std.json.encode(text.clone()) }
+
+pub fn parse(text: str) -> std.json.Value fails { Wrong } {
+    std.json.Value.parse(text) catch { _ => fail Wrong { why: "not JSON: ${text.clone()}" } }
+}
+
+/// The fields of both objects. `over` wins.
+pub fn merge(base: str, over: str) -> str {
+    let a = std.json.Value.parse(base) catch { std.json.Bad { .. } => return broken(base) }
+    let b = std.json.Value.parse(over) catch { std.json.Bad { .. } => return broken(over) }
+    let out: Vec<str> = []
+    if a is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let value = if b.get_view(keys[i]) is .Some(v) { v.encode() } else { values[i].encode() }
+            out.push("${quoted(keys[i])}:$value")
+        }
+    }
+    if b is .Object { keys, values } {
+        for i in 0..keys.len() { if a.get_view(keys[i]).is_none() { out.push("${quoted(keys[i])}:${values[i].encode()}") } }
+    }
+    "{${std.text.join(out, ",")}}"
+}
+
+/// `base` with more fields, written as for `j`.
+pub fn with(base: str, fields: str) -> str { merge(base, j(fields)) }
+
+pub fn list(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+
+pub fn nodes(items: Vec<str>) -> str { "{\"nodes\":${list(items)}}" }
+
+/// The value at a path such as `reasons.0.code`, or null.
+pub fn at(v: std.json.Value, path: str) -> std.json.Value {
+    let now = v.clone()
+    for part in path.split(".") {
+        let next = if now.is_array() { now.at_view(std.num.parse_u64(part) ?? 999_999) } else { now.get_view(part) }
+        now = match next {
+            .Some(x) => x.to_owned()
+            .None => return .Null
+        }
+    }
+    now
+}
+
+/// A string as it is, and any other value as JSON.
+pub fn text_of(v: std.json.Value) -> str { if v.as_str() is .Some(s) { s } else { v.encode() } }

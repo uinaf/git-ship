@@ -1,0 +1,92 @@
+namespace lab
+
+/// The forge that the real gh and glab talk to. A token names the scenario it belongs to.
+layer Endpoint(root: str): http.Exchange needs { std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/*rest", 1)?
+        // glab writes the slashes in a project as %2F, which only named segments may hold.
+        let path = "/api/v4"
+        for i in 0u32..10 {
+            path.push("/{s$i}")
+            b.add(.Get, path, 10 + i, http.RoutePolicy { encoding: .Encoded })?
+        }
+        b.add(.Post, "/*rest", 2)?
+        b.add(.Put, "/*rest", 3)?
+        b.add(.Patch, "/*rest", 4)?
+        b.add(.Delete, "/*rest", 5)?
+    }
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(respond(root, mut req) catch { Wrong { why } => refusal(why) })
+    }
+}
+
+priv fn refusal(why: str) -> http.Response { http.Response.with_content_type(http.Response.text(500, "{\"message\":${quoted(why)}}"), "application/json") }
+
+priv fn desk_of(root: str, req: http.Request) -> Option<Desk> needs { std.sys.Fs } {
+    let sent = "${std.text.from_utf8_lossy(req.header("authorization") ?? "")} ${std.text.from_utf8_lossy(req.header("private-token") ?? "")}"
+    let start = (try sent.find("s3cret-")).ok() ?? return .None
+    let rest: str = sent[start + 7..sent.len()].clone()
+    let name: str = rest.split(" ")[0].clone()
+    if !name_like(name) { return .None }
+    (try Desk.open("$root/$name")).ok()
+}
+
+priv fn respond(root: str, mut req: http.Request) -> http.Response needs { std.sys.Fs } fails { Wrong } {
+    let query = std.text.from_utf8_lossy(req.query())
+    let path = "${std.text.from_utf8_lossy(req.path())}${if query.is_empty() { "" } else { "?$query" }}"
+    let method = req.method()
+    let .Some(d) = desk_of(root, req) else {
+        append("$root/strays", "$method $path\n")?
+        return refusal("no credentials")
+    }
+    let answer: Answer = .Refused
+    if path == "/api/graphql" && method == .Post {
+        let body = parse(std.text.from_utf8_lossy(req.body_bytes()))?
+        let fields: Vec<(str, str)> = []
+        if at(body, "variables") is .Object { keys, values } { for i in 0..keys.len() { if !values[i].is_null() { fields.push((keys[i].clone(), text_of(values[i]))) } } }
+        answer = d.query(text_of(at(body, "query")), fields)?
+    } else if method == .Get && (path.starts_with("/api/v3/") || path.starts_with("/api/v4/")) {
+        answer = d.read(path[8..path.len()])?
+    } else { answer = d.refuse("$method $path")? }
+    match answer {
+        .Refused => refusal("refused by the lab")
+        .Body { text, next } => {
+            let r = http.Response.with_content_type(http.Response.text(200, text), "application/json")
+            if next is .Some(n) { http.Response.with_added_header(r, "Link", "<https://localhost/${n.replace(" ", "%20")}>; rel=\"next\"") } else { r }
+        }
+        .Fails(f) => {
+            let err = text_of(at(f, "_err")).trim().clone()
+            let code: u16 = 500
+            let said = err.clone()
+            if (try err.find("HTTP ")) is .Ok(i) {
+                if err.len() >= i + 8 { code = (std.num.parse_u64(err[i + 5..i + 8]) ?? 500).to_u16() }
+                said = err.replace(" (HTTP $code)", "")
+            }
+            http.Response.with_content_type(http.Response.text(code, "{\"message\":${quoted(said.replace("gh: ", "").replace("glab: ", ""))}}"), "application/json")
+        }
+    }
+}
+
+/// Serves until it is stopped. Writes the certificate to trust to `ca` once it listens.
+pub fn serve(port: u16, root: str, ca: str) needs { std.sys.Host } fails { std.sys.IoError, tls.CertWriteError, tls.ServerConfigError, http.RouteConflict } {
+    let day: i64 = 86_400_000_000_000
+    let now = std.sys.Clock.wall().ns
+    let ca_key: [u8; 32] = [7; 32]
+    let key: [u8; 32] = [9; 32]
+    let validity = tls.CertValidity { not_before: std.time.Timestamp { ns: now - day }, not_after: std.time.Timestamp { ns: now + day } }
+    let issuer = tls.cert_ca_p256(tls.CertAuthority { common_name: "git-ship tests", key: ca_key, serial: [1; 16], validity })?
+    let leaf = tls.cert_leaf_p256("localhost", validity, issuer.view_of(), ca_key, key, [2; 16])?
+    std.sys.Fs.write("$ca.new", tls.cert_pem(issuer.view_of()))?
+    let leaf_pem = tls.cert_pem(leaf.view_of())
+    let key_pem = tls.p256_pkcs8_pem(key)?
+    let id = tls.ServerIdentity.from_pem(leaf_pem.view_of(), key_pem.view_of(), ["localhost"])?
+    let server = tls.TlsServer.from_config(tls.ServerConfig { identities: [id], fallback: .Some(0), alpn: ["http/1.1"] })?
+    match move (try http.BoundServer.bind(http.ServerConfig { port })) {
+        .Ok((bound, handle)) => {
+            defer handle.release()
+            let _ = try std.sys.Fs.rename("$ca.new", ca)
+            provide { Endpoint(root), http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } { bound.run_tls(server)? }
+        }
+        .Err(e) => { server.close(); fail e }
+    }
+}

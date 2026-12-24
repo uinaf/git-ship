@@ -1,0 +1,114 @@
+namespace lab
+
+priv fn Show.tell(s: Show, args: Vec<str>, env: Option<Vec<str>> = .None) -> std.sys.Output needs { std.sys.Process } fails { Wrong } {
+    let command = std.sys.command(s.setup.bin)
+    command.args = args.clone()
+    command.env = env.clone()
+    std.sys.Process.run_status(command) catch { _ => fail wrong("cannot run git-ship") }
+}
+
+priv fn section(text: str, from: str, to: str) -> str {
+    let parts = text.split(from)
+    if parts.len() < 2 { return "" }
+    parts[1].split(to)[0].clone()
+}
+
+/// `CheckFailed` as `check_failed`.
+priv fn snake(name: str) -> str {
+    let out = ""
+    for c in name.chars() {
+        if c >= 65 && c <= 90 { if !out.is_empty() { out.push("_") }; std.text.push_scalar(mut out, c + 32) } else { std.text.push_scalar(mut out, c) }
+    }
+    out
+}
+
+pub fn cli(mut s: Show) needs { World } fails { Wrong } {
+    let skill = "${s.setup.root}/skills/git-ship/SKILL.md"
+    if s.takes("usage_errors_are_plain") {
+        let r = s.tell(["watch", "--\u{1b}[31mred"])?
+        check(r.status == .Code(2) && !r.stderr.contains("\u{1b}"), r.stderr)?
+    }
+    if s.fakes("skill_and_help") {
+        same(s.tell(["skill"])?.stdout, read(skill)?)?
+        for a in ["--help", "help", "-h", "watch --help", "plan -h", "skill --help"] {
+            let r = s.tell(a.split(" "))?
+            check(r.status == .Code(0) && r.stdout.contains("git ship watch"), "$a: ${r.stdout}")?
+        }
+        check(s.tell([])?.status == .Code(2), "no words are a mistake")?
+        let version = section(read("${s.setup.root}/package.blood")?, "version: \"", "\"")
+        same(s.tell(["--version"])?.stdout, "git-ship $version\n")?
+        for (a, text) in [
+            ("watch --bogus", "watch does not take --bogus"), ("watch --timeout=5m --bogus=1", "watch does not take --bogus"), ("plan extra", "plan does not take extra")
+            ("skill extra", "want claude, codex or opencode"), ("skill --install", "--install needs an agent"), ("skill codex claude", "want one agent")
+            ("watch --timeout --json", "--timeout needs a value"), ("watch --json=1", "--json takes no value"), ("watch --timeout -5s", "--timeout: want a time")
+            ("watch --settle=abc", "--settle: want a time"), ("ship", "unknown command ship")
+        ] {
+            let r = s.tell(a.split(" "))?
+            check(r.status == .Code(2) && r.stderr.contains(text) && r.stderr.contains("git ship help"), "$a: ${r.stderr}")?
+        }
+    }
+    if s.fakes("skill_installs_without_overwriting") {
+        let home = "${s.setup.temp}/home"
+        make_dir(home)?
+        let text = read(skill)?
+        for (agent, place, env) in [("claude", ".claude", "A=b"), ("codex", ".agents", "A=b"), ("opencode", ".config/opencode", "A=b"), ("claude", "c", "CLAUDE_CONFIG_DIR=$home/c"), ("opencode", "x/opencode", "XDG_CONFIG_HOME=$home/x")] {
+            let path = "$home/$place/skills/git-ship/SKILL.md"
+            contains(s.skill(home, [agent.clone()], env)?, "not installed")?
+            check(!exists(path), "it installed without being asked")?
+            for args in ["$agent --install", "$agent --install", agent.clone()] { same(s.skill(home, args.split(" "), env)?, "installed  $path\n")? }
+            check(read(path)?.starts_with(text), "another skill")?
+        }
+        let env = "XDG_CONFIG_HOME=$home/x"
+        let path = "$home/x/opencode/skills/git-ship/SKILL.md"
+        let old = "An older skill\n"
+        write(path, "$old\n<!-- git-ship skill ${sha256(old)} -->\n")?
+        contains(s.skill(home, ["opencode"], env)?, "outdated")?
+        let _ = s.skill(home, ["opencode", "--install"], env)?
+        let good = read(path)?
+        for (mine, why) in [(good.replace("poll", "wait"), "edited it"), ("${good}Mine\n", "edited it"), (text, "didn't write it"), ("", "didn't write it")] {
+            write(path, mine)?
+            contains(s.skill(home, ["opencode", "--install"], env, 2)?, why)?
+            same(read(path)?, mine)?
+        }
+        std.sys.Fs.remove(path) catch { _ => fail wrong("cannot remove $path") }
+        link("$home/elsewhere", path)?
+        contains(s.skill(home, ["opencode", "--install"], env, 2)?, "it is a link")?
+        check(!exists("$home/elsewhere"), "it wrote through a link")?
+        std.sys.Fs.rename("$home/.agents/skills/git-ship", "$home/dotfiles") catch { _ => fail wrong("cannot move the skill") }
+        link("$home/dotfiles", "$home/.agents/skills/git-ship")?
+        contains(s.skill(home, ["codex", "--install"], "A=b", 2)?, "it is a link")?
+    }
+    if s.fakes("man_page_matches_help") {
+        let page = read("${s.setup.root}/man/man1/git-ship.1")?.replace("\\fB", "").replace("\\fI", "").replace("\\fR", "").replace("\\-", "-")
+        let lines = page.lines()
+        let told = [lines[i].clone() for i in 1..lines.len() if lines[i - 1] == ".TP"]
+        let want: Vec<str> = []
+        for l in s.tell(["help"])?.stdout.lines() {
+            if !l.starts_with("  ") || l.starts_with("   ") { continue }
+            let rest: str = l[2..l.len()].clone()
+            let entry: str = rest.split("  ")[0].clone()
+            if entry.len() + 2 < l.len() && !want.contains(entry) && (entry.starts_with("git ship ") || entry.starts_with("--") || digits(entry)) { want.push(entry) }
+        }
+        check(want.len() > 20, "found only ${want.len()} entries in the help")?
+        for w in want { check(told.contains(w), "the page lacks $w")? }
+        for t in told { check(want.contains(t), "the help lacks $t")? }
+    }
+    if s.fakes("every_code_is_explained") {
+        let told = read(skill)?
+        let codes = [c.trim().clone() for c in section(read("${s.setup.root}/src/forge.blood")?, "pub enum Code {", "}").lines() if !c.trim().is_empty()]
+        check(codes.len() > 20, "found only ${codes.len()} codes")?
+        for c in codes { contains(told, "`${snake(c)}`")? }
+    }
+    if s.takes("the_fake_git_only_reads") {
+        for good in ["rev-parse HEAD", "-c core.fsmonitor=false status --porcelain", "remote get-url --all origin", "config --null --get-regexp ^ship", "worktree list", "symbolic-ref --quiet --short HEAD"] { check(git_reads(good.split(" ")), good)? }
+        for bad in ["push origin main", "remote add x y", "config ship.x y", "config --get x --unset", "worktree add x", "symbolic-ref HEAD refs/heads/x", "-c alias.log=!sh commit", "fetch"] { check(!git_reads(bad.split(" ")), bad)? }
+    }
+}
+
+priv fn Show.skill(s: Show, home: str, args: Vec<str>, env: str, code: u8 = 0) -> str needs { std.sys.Process } fails { Wrong } {
+    let words: Vec<str> = ["skill"]
+    for a in args { words.push(a.clone()) }
+    let r = s.tell(words, .Some(["HOME=$home", env.clone()]))?
+    if r.status != .Code(code) { fail wrong("${std.text.join(args, " ")}: ${r.stdout}${r.stderr}") }
+    "${r.stdout}${r.stderr}"
+}

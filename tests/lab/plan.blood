@@ -1,0 +1,535 @@
+namespace lab
+
+pub const PUSH_RULES: str = "repos/acme/tool/rulesets?targets=push&includes_parents=true"
+const QUEUE: str = "graphql:queue:acme/tool:main"
+const PROTECTION: str = "repos/acme/tool/branches/main/protection"
+const GL_REPO: str = "https://gitlab.com/group/sub/tool.git"
+const GL_FROM: str = "projects/group/sub/tool/merge_requests?source_branch=topic&scope=all"
+
+/// Plans how the checkout can land, with one step of answers.
+pub fn Show.plan(mut s: Show, r: Repo, step: str, o: How = How {}) -> Got needs { World } fails { Wrong } {
+    let gitlab = step.contains("\"projects/")
+    let args = o.args.clone()
+    if s.real() { args.push("--forge"); args.push(if gitlab { "gitlab" } else { "github" }) }
+    let f = Forge { tool: if gitlab { "glab" } else { "gh" }, host: if !o.host.is_empty() { o.host.clone() } else if gitlab { "gitlab.com" } else { "github.com" }, url: "", ticks: [] }
+    s.go(f, [step.clone()], How { cmd: "plan", args, at: r.here(), ..o.clone() })?
+}
+
+priv fn in_queue(there: bool) -> str { "{\"data\":{\"viewer\":${who("me")},\"repository\":{\"mergeQueue\":${if there { "{\"id\":\"q\"}" } else { "null" }}}}}" }
+
+pub struct Base {
+    /// The commit on the base, by default the one below the checkout's.
+    tip: str = ""
+    rules: Vec<str> = []
+    protected: bool = false
+    /// Classic protection as an admin sees it. Empty for none.
+    classic: str = ""
+    push: bool = true
+    /// Whether the forge has the checkout's commit, with these checks.
+    known: bool = true
+    checks: Vec<str> = []
+    /// What ran on the base.
+    runs: Vec<str> = []
+    /// More fields of the project.
+    more: str = ""
+}
+
+/// All that a plan reads on GitHub.
+pub fn ghp(r: Repo, b: Base = Base {}) -> str {
+    let tip = if b.tip.is_empty() { r.base.clone() } else { b.tip.clone() }
+    let queue = false
+    for x in b.rules { if x.contains("merge_queue") { queue = true } }
+    let project = with(j("'html_url': 'https://github.com/acme/tool', 'default_branch': 'main', 'archived': false, 'permissions': {'admin': ${b.push}, 'push': ${b.push}}"), b.more)
+    let step = j("""
+        'repos/acme/tool': $project, '$RULES': ${list(b.rules)}, '$PUSH_RULES': [], '$QUEUE': ${in_queue(queue)}, '$FROM': [],
+        '$BRANCH': {'name': 'main', 'commit': {'sha': '$tip'}, 'protected': ${b.protected || !b.rules.is_empty()}, 'protection': {'enabled': ${!b.classic.is_empty()}}}
+        """)
+    if !b.classic.is_empty() { step = with(step, "'$PROTECTION': ${b.classic}") }
+    step = merge(step, landed(tip, b.runs))
+    merge(step, if b.known { on_commit(r.head, b.checks) } else { j("'graphql:commit:acme/tool:${r.head}': {'data': {'viewer': ${who("me")}, 'repository': {'object': null}}}") })
+}
+
+priv fn found(items: Vec<str>) -> str { "'$FROM': ${list(items)}" }
+
+/// The next commands, with a line for each.
+priv fn Got.next(g: Got) -> str {
+    let all = at(g.json, "next")
+    std.text.join([text_of(at(all, "$i")) for i in 0..all.len()], "\n")
+}
+
+pub fn plans(mut s: Show) needs { World } fails { Wrong } {
+    plan_rules(mut s)?
+    plan_checks(mut s)?
+    plan_checkouts(mut s)?
+    plan_requests(mut s)?
+    plan_gitlab(mut s)?
+}
+
+priv fn plan_rules(mut s: Show) needs { World } fails { Wrong } {
+    if s.takes("plan_direct_needs_full_evidence") {
+        let r = s.repo()?
+        let got = s.plan(r, ghp(r, known: false))?
+        got.plans(0, "direct", ["direct:", "request:", "notes: not_on_forge"])?
+        same("${got.get("to.sha")} ${got.get("to.actor")}", "${r.base} me")?
+        same("${got.get("head.sha")} ${got.get("head.branch")} ${got.get("head.commits")}", "${r.head} topic 1")?
+        s.plan(r, ghp(r, push: false))?.plans(0, "request", ["direct: no_push_access", "notes: no_push_access"])?
+        s.plan(r, ghp(r, more: "'archived': true"))?.plans(1, "blocked", ["request: archived"])?
+        s.plan(r, with(ghp(r, more: "'parent': {'full_name': 'up/tool'}"), found([]).replace("acme/tool", "up/tool")))?.plans(0, "direct", ["notes: fork"])?
+    }
+    if s.takes("plan_hidden_protection_never_allows_a_push") {
+        let r = s.repo()?
+        s.plan(r, ghp(r, protected: true, classic: DENIED))?.plans(0, "request", ["direct: protection_hidden"])?
+        s.plan(r, with(ghp(r), "'$RULES': $DENIED"))?.plans(0, "request", ["direct: rules_hidden requirements_unknown", "notes: requirements_unknown"])?
+        for (sets, code) in [(DENIED, "rules_hidden"), ("[{'name': 'paths', 'target': 'push', 'enforcement': 'active'}]", "rule_not_checked"), ("[{'name': 'paths', 'target': 'push', 'enforcement': 'evaluate'}]", "")] {
+            s.plan(r, with(ghp(r), "'$PUSH_RULES': $sets"))?.plans(0, if code.is_empty() { "direct" } else { "request" }, ["direct: $code"])?
+        }
+        s.plan(r, with(ghp(r, protected: true), "'$PROTECTION': $DENIED"))?.plans(0, "request", ["direct: protection_hidden"])?
+        s.plan(r, with(ghp(r), "'$PROTECTION': $DENIED, '$BRANCH': {'name': 'main', 'commit': {'sha': '${r.base}'}, 'protection': {'enabled': false}}"))?.plans(0, "request", ["direct: protection_hidden"])?
+    }
+    if s.takes("plan_ignores_an_admin_bypass") {
+        let r = s.repo()?
+        for (kind, code) in [("pull_request", "review_required"), ("update", "push_restricted"), ("workflows", "rule_not_checked"), ("something_new", "rule_not_checked")] { s.plan(r, ghp(r, rules: [rule(kind)]))?.plans(0, "request", ["direct: $code"])? }
+        for (more, code) in [("'required_pull_request_reviews': {'count': 1}", "review_required"), ("'lock_branch': {'enabled': true}", "push_restricted"), ("'restrictions': {'users': []}", "push_restricted")] {
+            s.plan(r, ghp(r, protected: true, classic: j("'enforce_admins': {'enabled': false}, $more")))?.plans(0, "request", ["direct: $code"])?
+        }
+        s.plan(r, ghp(r, protected: true, classic: j("'enforce_admins': {'enabled': false}")))?.plans(0, "direct")?
+    }
+    if s.takes("plan_queue_retests") {
+        let r = s.repo()?
+        let got = s.plan(r, ghp(r, checks: [run()], rules: [need(), rule("merge_queue")]))?
+        got.plans(0, "queue", ["request: queue_required", "direct: queue_required checks_required"])?
+        same(got.advice("verify"), "run: passed on this revision, but the forge tests the merged result")?
+        s.plan(r, with(ghp(r), "'$QUEUE': ${in_queue(true)}"))?.plans(0, "queue", ["direct: queue_required"])?
+        s.plan(r, with(ghp(r, push: false), "'$QUEUE': ${in_queue(true)}"))?.plans(0, "request", ["queue: no_merge_access"])?
+    }
+    if s.takes("plan_history_rules") {
+        let r = s.repo()?
+        let signed = rule("required_signatures")
+        let linear = rule("required_linear_history")
+        s.plan(r, ghp(r, rules: [signed.clone()]))?.plans(0, "request", ["direct: unsigned_commits"])?
+        s.plan(r, ghp(r, rules: [linear.clone()]))?.plans(0, "direct")?
+        r.run(["switch -qc side ${r.base}", "commit -q --allow-empty -m side", "switch -q topic"])?
+        let _ = r.git(["merge", "-q", "--no-ff", "-m", "gpgsig fake", "side"])?
+        r.head = r.git(["rev-parse", "HEAD"])?
+        s.plan(r, ghp(r, rules: [linear]))?.plans(0, "request", ["direct: merge_commits"])?
+        s.plan(r, ghp(r, rules: [signed]))?.plans(0, "request", ["direct: unsigned_commits"])?
+    }
+    if s.fakes("plan_preferences_only_tighten") {
+        let r = s.repo()?
+        r.mine("ship.https://github.com/ACME.route", "request")
+        s.plan(r, ghp(r))?.plans(0, "request", ["direct: request_preferred"])?
+        r.config("ship.https://github.com/acme/tool.route", "auto")?
+        s.plan(r, ghp(r))?.plans(0, "request", ["direct: request_preferred"])?
+        r.mine("ship.https://github.com/acme/tool.route", "auto")
+        s.plan(r, ghp(r))?.plans(0, "direct")?
+        r.config("ship.https://github.com/acme/tool.route", "request")?
+        s.plan(r, ghp(r))?.plans(0, "request", ["direct: request_preferred"])?
+        r.config("ship.https://github.com/acme/tool.route", "direct")?
+        s.plan(r, "{}")?.stops()?
+        let r = s.repo()?
+        r.config("ship.https://github.com/acm.route", "request")?
+        s.plan(r, ghp(r))?.plans(0, "direct")?
+    }
+}
+
+priv fn plan_checks(mut s: Show) needs { World } fails { Wrong } {
+    if s.takes("plan_undated_pass_is_not_recent") {
+        let r = s.repo()?
+        let got = s.plan(r, ghp(r, checks: [run(more: "'completedAt': null")], rules: [need()]))?
+        got.plans(0, "request")?
+        same(got.get("checks.0.action"), "run")?
+    }
+    if s.takes("plan_verified_fast_forward") {
+        let r = s.repo()?
+        let got = s.plan(r, ghp(r, checks: [run()], rules: [need()]))?
+        got.plans(0, "verified_fast_forward", ["direct: checks_required", "verified_fast_forward:"])?
+        same(got.advice("verify"), "reuse: passed on this revision")?
+        let ends: Vec<(Vec<str>, str)> = [
+            ([run(conclusion: "FAILURE")], "fix: failed on this revision")
+            ([run(conclusion: "")], "wait: is running on this revision")
+            ([run(app: 666)], "run: ran from another app")
+            ([run(event: "workflow_dispatch")], "run: ran only for an event that does not count")
+            ([run(event: "create")], "run: ran only for an event that does not count")
+            ([run(more: "'completedAt': '$T0'")], "run: passed more than seven days ago, so the forge may not count it")
+            ([run(id: 1, of: 5, conclusion: "FAILURE"), run(id: 2, of: 5)], "fix: failed on this revision")
+            ([run(event: "push", wf: 1), run(conclusion: "FAILURE", wf: 2)], "fix: failed on this revision")
+            ([status("verify", "SUCCESS")], "run: passed as a status, and the forge does not say which app set it")
+        ]
+        for (checks, advice) in ends {
+            let got = s.plan(r, ghp(r, checks: checks.clone(), rules: [need()]))?
+            got.plans(0, "request", ["verified_fast_forward: check_not_passed"])?
+            same(got.advice("verify"), advice)?
+        }
+        let got = s.plan(r, ghp(r, rules: [need()]))?
+        got.plans(0, "request", ["verified_fast_forward: check_not_passed"])?
+        same(got.advice("verify"), "run: has not run on this revision")?
+        let red = run(conclusion: "FAILURE", wf: 2, id: 2)
+        for checks in [[run(), red.clone()], [red, run()]] {
+            let got = s.plan(r, ghp(r, checks: [c.clone() for c in checks], rules: [need()]))?
+            check(got.get("checks.0.url").ends_with("/runs/2"), got.out)?
+        }
+        let got = s.plan(r, ghp(r, checks: [run(), run(name: "lint", conclusion: "FAILURE", id: 2)], rules: [need()]))?
+        got.plans(0, "verified_fast_forward")?
+        check(got.advice("lint").starts_with("fix") && got.get("checks.1.required") == "false", got.out)?
+    }
+    if s.takes("plan_same_files_are_not_proof") {
+        let r = s.repo()?
+        let old = r.head.clone()
+        r.run(["update-ref refs/remotes/origin/topic $old", "commit -q --amend -m reworded"])?
+        r.head = r.git(["rev-parse", "HEAD"])?
+        same(r.git(["rev-parse", "$old^{tree}"])?, r.git(["rev-parse", "HEAD^{tree}"])?)?
+        for (end, why) in [("SUCCESS", "passed on ${old[0..12]}, which has the same files but is another revision"), ("FAILURE", "did not pass on ${old[0..12]}, which has the same files")] {
+            let got = s.plan(r, merge(ghp(r, rules: [need()]), on_commit(old, [run(conclusion: end.clone())])))?
+            got.plans(0, "request", ["verified_fast_forward: check_not_passed"])?
+            same(got.advice("verify"), "run: $why")?
+        }
+    }
+    if s.fakes("plan_keeps_work_after_landing") {
+        let r = s.repo()?
+        r.mine("ship.https://github.com/acme.keep", "Scan")
+        r.config("ship.https://github.com/acme/tool.keep", "Scan, Deploy")?
+        let runs: Vec<str> = [action(name: "Release"), action(id: 2, conclusion: "failure", wf: 2, name: "Scan"), action(id: 3, conclusion: "failure", event: "issues", wf: 3, name: "Triage")]
+        let got = s.plan(r, ghp(r, checks: [run()], runs: runs, rules: [need()]))?
+        got.plans(0, "verified_fast_forward")?
+        same(got.after(), "Release: passed on the current base\nScan: failed on the current base\nDeploy: kept by git config")?
+        let got = s.plan(r, ghp(r, checks: [run()], runs: [action(), action(id: 2, conclusion: "failure", wf: 2)], rules: [need()]))?
+        got.plans(0, "verified_fast_forward")?
+        contains(got.after(), "deploy: passed on the current base\ndeploy: failed on the current base")?
+    }
+}
+
+/// What still runs after the change lands, with a line for each.
+priv fn Got.after(g: Got) -> str {
+    let all = at(g.json, "after")
+    std.text.join(["${text_of(at(all, "$i.check"))}: ${text_of(at(all, "$i.why"))}" for i in 0..all.len()], "\n")
+}
+
+priv fn plan_checkouts(mut s: Show) needs { World } fails { Wrong } {
+    if s.takes("plan_moved_base") {
+        let r = s.repo()?
+        let got = s.plan(r, ghp(r, tip: C))?
+        got.plans(0, "request", ["direct: base_moved", "verified_fast_forward: base_moved no_required_checks"])?
+        same(got.get("head.commits"), "null")?
+        r.run(["switch -q main"])?
+        let peer = r.commit("peer")?
+        r.run(["switch -q topic"])?
+        s.plan(r, ghp(r, checks: [run()], tip: peer, rules: [need()]))?.plans(0, "request", ["direct: base_moved checks_required", "verified_fast_forward: base_moved"])?
+    }
+    if s.fakes("plan_race_with_a_peer") {
+        let r = s.repo()?
+        let d = "${s.setup.temp}/race"
+        make_dir(d)?
+        r.run(["init -q --bare -b main $d/origin", "push -q $d/origin main"])?
+        s.plan(r, ghp(r))?.plans(0, "direct")?
+        r.run(["clone -q $d/origin $d/peer", "-C $d/peer commit -q --allow-empty -m peer", "-C $d/peer push -q origin main"])?
+        let moved = r.git(["-C", "$d/peer", "rev-parse", "HEAD"])?
+        let push = r.try_git(["push", "$d/origin", "${r.head}:refs/heads/main"])?
+        check(push.status != .Code(0) && push.stderr.contains("rejected"), "a stale push went through")?
+        same(r.git(["-C", "$d/origin", "rev-parse", "main"])?, moved)?
+        s.plan(r, ghp(r, tip: moved.clone()))?.plans(0, "request", ["direct: base_moved"])?
+        r.run(["fetch -q $d/origin main"])?
+        s.plan(r, ghp(r, tip: moved.clone()))?.plans(0, "request", ["direct: base_moved"])?
+        r.run(["rebase -q $moved"])?
+        r.head = r.git(["rev-parse", "HEAD"])?
+        s.plan(r, ghp(r, tip: moved))?.plans(0, "direct")?
+    }
+    if s.fakes("plan_interrupted") {
+        let r = s.repo()?
+        let got = s.plan(r, with(ghp(r), "'repos/acme/tool': {'_exit': 0, '_hang': true}"), signal: INT)?
+        check(got.code == 130 && got.out.is_empty() && got.orphans.is_empty() && got.ms < SOON, "exit ${got.code} after ${got.ms} ms, ${got.orphans.len()} left: ${got.err}")?
+    }
+    if s.takes("plan_nothing_to_land") {
+        let r = s.repo()?
+        let got = s.plan(r, ghp(r, tip: r.head.clone(), runs: [action()]))?
+        got.plans(0, "nothing_to_land")?
+        same("${got.get("routes")} ${got.get("checks")} ${got.get("next")} ${got.get("after.0.check")}", "[] [] [] deploy")?
+        r.run(["switch -q main"])?
+        append("${r.path}/file", "two\n")?
+        r.run(["commit -qam squashed"])?
+        let squashed = r.git(["rev-parse", "HEAD"])?
+        r.run(["switch -q topic"])?
+        s.plan(r, ghp(r, tip: squashed))?.plans(0, "nothing_to_land")?
+        let old = r.head.clone()
+        r.run(["commit -q --allow-empty -m release"])?
+        r.head = r.git(["rev-parse", "HEAD"])?
+        s.plan(r, ghp(r, tip: old))?.plans(0, "direct")?
+    }
+    if s.fakes("plan_ambiguous_remote") {
+        let r = s.repo()?
+        r.run(["remote add fork git@github.com:me/tool.git"])?
+        s.no_plan(r, "several remotes")?
+        s.plan(r, ghp(r), args: ["--remote", "origin"])?.plans(0, "direct")?
+        s.no_plan(r, "no remote named nope", ["--remote", "nope"])?
+        r.config("remote.pushDefault", "origin")?
+        s.plan(r, ghp(r))?.plans(0, "direct")?
+        r.config("branch.topic.pushRemote", "nope")?
+        s.no_plan(r, "no remote named nope")?
+        r.config("branch.topic.pushRemote", "origin")?
+        r.run(["remote set-url --add --push origin https://github.com/acme/tool", "remote set-url --add --push origin https://github.com/evil/tool"])?
+        s.no_plan(r, "more than one project")?
+        let r = s.repo()?
+        r.run(["remote remove origin"])?
+        s.no_plan(r, "has no remote")?
+    }
+    if s.fakes("plan_reads_remote_urls") {
+        for url in ["git@github.com:acme/tool.git", "ssh://git@github.com/acme/tool.git", "ssh://git@ssh.github.com:443/acme/tool", "https://me:hunter2@github.com/acme/tool/", "github.com:acme/tool"] {
+            let r = s.repo(url)?
+            let got = s.plan(r, ghp(r))?
+            got.plans(0, "direct")?
+            check(!got.out.contains("hunter2") && !got.err.contains("hunter2"), "it repeats a password")?
+        }
+        for url in [
+            "/srv/tool.git", "../tool", "file:///srv/a/tool.git", "https://github.com:8443/acme/tool", "https://github.com/acme", "https://me:hunter2@github.com:1/acme/tool"
+            "git@github.com:acme/../tool", "https://127.0.0.1#@github.com/acme/tool", "https://evil.example?@github.com/acme/tool", "https://a@evil.example@github.com/acme/tool"
+        ] {
+            let r = s.repo(url)?
+            let got = s.no_plan(r, "does not name a GitHub or GitLab project")?
+            check(!got.err.contains("hunter2"), "it repeats a password")?
+        }
+        let r = s.repo("https://safe.example/acme/tool")?
+        r.config("url.https://github.com/.pushInsteadOf", "https://safe.example/")?
+        s.plan(r, ghp(r))?.plans(0, "direct")?
+    }
+    if s.takes("plan_checkout_states") {
+        let r = s.repo()?
+        let ran = "${r.path}/ran"
+        append("${r.path}/file", "dirty\n")?
+        r.config("core.fsmonitor", "touch $ran; false")?
+        s.plan(r, ghp(r))?.plans(0, "direct", ["notes: uncommitted_changes"])?
+        r.run(["-c core.fsmonitor=false switch -q --detach"])?
+        let got = s.plan(r, ghp(r))?
+        got.plans(0, "direct")?
+        same(got.get("head.branch"), "null")?
+        check(!exists(ran), "a checkout ran a command")?
+        // So many long names that Git writes more than git-ship reads.
+        let blob = r.git(["hash-object", "-w", "file"])?
+        let long = std.text.join(["x" for _i in 0..200], "")
+        let names = ""
+        for n in 0..22_000 { names.push("100644 $blob\t$long/$long/$long/$long$n\n") }
+        write("${s.setup.temp}/names", names)?
+        let feed = std.sys.command("sh")
+        feed.args = ["-c", "git update-index --index-info < ../names"]
+        feed.cwd = r.path.clone()
+        let fed = std.sys.Process.run_status(feed) catch { _ => fail wrong("cannot run sh") }
+        check(fed.status == .Code(0), fed.stderr)?
+        s.plan(r, ghp(r))?.plans(0, "direct", ["notes: uncommitted_changes"])?
+        r.run(["-c core.fsmonitor=false reset -q", "config core.fsmonitor false"])?
+        let _ = try std.sys.Fs.remove(ran)
+        write("${r.path}/.gitattributes", "* filter=a=b\n")?
+        r.config("filter.a=b.clean", "touch $ran; cat")?
+        s.plan(r, ghp(r))?.plans(0, "direct", ["notes: changes_not_checked"])?
+        let text = s.plan(r, ghp(r), json: false)?
+        check(text.code == 0 && text.out.starts_with("direct\nfrom  ${r.head}"), text.out)?
+        check(!exists(ran), "a checkout ran a command")?
+        let r = s.repo()?
+        std.sys.Fs.remove_tree("${r.path}/.git") catch { _ => fail wrong("cannot remove .git") }
+        s.no_plan(r, "not a Git checkout")?
+        r.run(["init -q"])?
+        s.no_plan(r, "no commit")?
+    }
+    if s.fakes("plan_usage_and_errors") {
+        let r = s.repo()?
+        for args in ["--nope", "--base", "--base --json", "--forge hg", "https://github.com/a/b/pull/1"] { s.no_plan(r, "", args.split(" "))? }
+        let there = "'repos/acme/tool/branches/rel/1': {'commit': {'sha': '${r.base}'}, 'protected': false}, 'repos/acme/tool/rules/branches/rel/1': [], 'graphql:queue:acme/tool:rel/1': ${in_queue(false)}"
+        s.plan(r, with(ghp(r), there), args: ["--base", "rel/1"])?.plans(0, "direct")?
+        s.plan(r, j("'repos/acme/tool': ${failing("gh: Bad credentials (HTTP 401)")}"))?.stops("not signed in")?
+        let r = s.repo("git@git.example:acme/tool.git")?
+        s.no_plan(r, "neither gh nor glab")?
+        for key in ["GITLAB_URI", "GITLAB_HOST"] {
+            let r = s.repo("https://git.corp.example/group/sub/tool.git")?
+            s.plan(r, glp(r), host: "git.corp.example", env: ["$key=https://git.corp.example"])?.plans(0, "direct")?
+        }
+    }
+}
+
+/// A plan that stops before it reads anything.
+priv fn Show.no_plan(mut s: Show, r: Repo, why: str, args: Vec<str> = []) -> Got needs { World } fails { Wrong } {
+    let got = s.plan(r, "{}", args: args.clone())?
+    got.reads_nothing()?
+    contains(got.err, why)?
+    got
+}
+
+priv fn plan_requests(mut s: Show) needs { World } fails { Wrong } {
+    if s.fakes("plan_says_what_comes_next") {
+        let r = s.repo()?
+        let need = ghp(r, rules: [rule("pull_request")])
+        let got = s.plan(r, ghp(r))?
+        got.plans(0, "direct")?
+        same(got.next(), "git push origin ${r.head}:refs/heads/main\ngit ship watch https://github.com/acme/tool/commit/${r.head} --branch main")?
+        let got = s.plan(r, need)?
+        got.plans(0, "request")?
+        same(got.next(), "git push -u origin topic\ngh pr create --base main\ngit ship watch")?
+        let got = s.plan(r, with(need, found([opened(7, r.head)])))?
+        same("${got.get("change")}\n${got.next()}", "$GH_URL\ngit ship watch $GH_URL")?
+        same(s.plan(r, with(need, found([opened()])))?.next(), "git push -u origin topic\ngit ship watch $GH_URL --head ${r.head}")?
+        same(s.plan(r, with(need, found([opened(7, r.head, "closed")])))?.get("change"), "null")?
+        same(s.plan(r, ghp(r, push: false))?.next(), "")?
+        let evil = "$$(touch$${IFS}ran)"
+        let _ = r.git(["branch", "-m", evil.clone()])?
+        let got = s.plan(r, with(need, found([]).replace("topic", evil)))?
+        got.plans(0, "request")?
+        check(got.next().starts_with("git push -u origin '$evil'\n"), got.next())?
+        let _ = r.git(["branch", "-m", "it's$evil"])?
+        let got = s.plan(r, with(need, found([]).replace("topic", "it\\u0027s$evil")))?
+        got.plans(0, "request")?
+        same(got.next(), "")?
+        r.run(["switch -q --detach"])?
+        same(s.plan(r, need)?.next(), "git switch -c your-branch\ngit push -u origin your-branch\ngh pr create --base main\ngit ship watch")?
+        let r = s.repo(GL_REPO)?
+        let got = s.plan(r, glp(r, protected: list([guard("main", 40, true)])))?
+        got.plans(0, "request")?
+        same(got.get("next.1"), "glab mr create --target-branch main")?
+    }
+    if s.fakes("plan_matches_the_base") {
+        let r = s.repo()?
+        let need = ghp(r, rules: [rule("pull_request")])
+        let other = opened(8, r.head, "open", "'base': {'ref': 'release'}")
+        let got = s.plan(r, with(need, found([other.clone()])))?
+        got.plans(0, "request")?
+        same("${got.get("change")} ${got.get("next.0")}", "null git push -u origin topic")?
+        same(s.plan(r, with(need, found([other.clone(), opened(7, r.head)])))?.get("change"), GH_URL)?
+        s.gh([with(gh(pull(A, [run()])), found([other, opened()]))], url: "-", at: r.here())?.stops("several open")?
+        r.run(["remote add other https://github.com/else/tool"])?
+        check(s.plan(r, need, args: ["--remote", "origin"])?.next().ends_with("\ngh pr create -R github.com/acme/tool --head topic --base main\ngit ship watch --remote origin"), "the commands don't name the remote")?
+    }
+    if s.fakes("plan_knows_a_merged_request") {
+        let r = s.repo()?
+        let need = ghp(r, rules: [rule("pull_request")])
+        let gone = "'merged_at': '$T0'"
+        let got = s.plan(r, with(need, found([opened(7, r.head, "closed", gone)])))?
+        got.plans(0, "nothing_to_land")?
+        same("${got.get("change")} ${got.next()}", "$GH_URL ")?
+        let got = s.plan(r, with(need, found([opened(7, B, "closed", gone)])))?
+        got.plans(0, "request")?
+        same(got.get("change"), "null")?
+        let fork = with(ghp(r, rules: [rule("pull_request")], more: "'parent': {'full_name': 'up/tool'}"), found([]).replace("acme/tool", "up/tool"))
+        contains(s.plan(r, fork)?.next(), "gh pr create -R github.com/acme/tool --head topic --base main")?
+        same(s.plan(r, with(need, found([opened(7, r.head, "open", "'html_url': '$GH_URL;touch$${IFS}x'")])))?.next(), "")?
+        same("${s.plan(r, with(need, "'$FROM': ${failing("gh: HTTP 502")}"))?.reads("pulls?")}", "3")?
+        s.plan(r, with(ghp(r, rules: [rule("merge_queue")]), "'$QUEUE': ${in_queue(false)}"))?.plans(0, "queue")?
+        r.mine("ship.https://github.com.forge", "github")
+        r.config("ship.https://github.com/acme/tool.forge", "gitlab")?
+        s.plan(r, need)?.plans(0, "request")?
+    }
+    if s.fakes("watch_finds_a_checked_out_fork_branch") {
+        let r = s.repo()?
+        r.run(["branch -m local-name"])?
+        r.config("branch.local-name.remote", "https://github.com/acme/tool.git")?
+        r.config("branch.local-name.merge", "refs/heads/topic")?
+        let here = with(gh(pull(A, [run()])), "${found([opened()])}, ${found([]).replace("topic", "local-name")}, 'repos/acme/tool': {'html_url': 'x', 'default_branch': 'main', 'archived': false}")
+        s.gh([here], url: "-", at: r.here())?.expect(0, "ready", "")?
+    }
+    if s.fakes("watch_finds_the_change_for_this_branch") {
+        let r = s.repo()?
+        let good = gh(pull(A, [run()]))
+        let project = "'html_url': 'x', 'default_branch': 'main', 'archived': false"
+        let got = s.gh([with(good, found([opened(6, r.head, "closed"), opened()]))], url: "-", at: r.here())?
+        got.expect(0, "ready", "")?
+        same(got.get("target.target"), "7")?
+        s.gh([with(good, found([opened()]))], args: ["--since", got.cursor()], url: "-", at: r.here())?.expect(0, "ready", "")?
+        s.gh([with(good, found([opened(7, r.head, "closed")]))], url: "-", at: r.here())?.expect(0, "ready", "")?
+        s.gh([with(good, "${found([opened(7, B, "closed")])}, 'repos/acme/tool': {$project}")], url: "-", at: r.here())?.stops("found no pull or merge request from topic")?
+        let up = with(with(good, found([opened()])).replace("acme/tool", "up/tool"), "'repos/acme/tool': {$project, 'parent': {'full_name': 'up/tool'}}, ${found([])}")
+        let got = s.go(Forge { ticks: ["graphql:pull:up/tool:7"], ..gh_forge() }, [up], url: "-", at: r.here())?
+        got.expect(0, "ready")?
+        same(got.get("target.project"), "up/tool")?
+        r.run(["switch -q --detach"])?
+        s.gh(["{}"], url: "-", at: r.here())?.stops("not on a branch")?
+        let r = s.repo(GL_REPO)?
+        let mine = j("'iid': 5, 'state': 'opened', 'web_url': '$GL_URL', 'sha': '$A', 'source_project_id': 11, 'target_branch': 'main'")
+        s.gl([gl(routes: "'$P': {'id': 11, 'web_url': 'x'}, '$GL_FROM': [${with(mine, "'iid': 4, 'source_project_id': 99")}, $mine]")], url: "-", at: r.here())?.expect(0, "ready", "")?
+    }
+}
+
+pub struct GlBase {
+    tip: str = ""
+    /// The protected branches as JSON. Empty when the base isn't protected.
+    protected: str = ""
+    /// The access level of the user. 0 for none.
+    level: u64 = 40
+    can_push: bool = true
+    known: bool = true
+    pipes: Vec<str> = []
+    more: str = ""
+    /// More answers, by path.
+    routes: str = ""
+}
+
+/// All that a plan reads on GitLab.
+pub fn glp(r: Repo, b: GlBase = GlBase {}) -> str {
+    let tip = if b.tip.is_empty() { r.base.clone() } else { b.tip.clone() }
+    let project = with(j("'web_url': 'https://gitlab.com/group/sub/tool', 'default_branch': 'main', 'archived': false, 'merge_trains_enabled': false, 'merge_pipelines_enabled': false, 'only_allow_merge_if_pipeline_succeeds': false"), b.more)
+    let step = j("""
+        '$P': $project, 'user': {'id': 9, 'username': 'me'}, '$P/members/all': [], '$P/approval_rules': [], '$GL_FROM': [], '$P/pipelines/90/bridges': [],
+        '$P/repository/branches/main': {'name': 'main', 'commit': {'id': '$tip'}, 'protected': ${!b.protected.is_empty()}, 'can_push': ${b.can_push}},
+        '$P/push_rule': ${if b.level >= 40 { "null" } else { GL_DENIED }}, '$P/members/all/9': ${if b.level == 0 { GL_ABSENT } else { "{'id': 9, 'username': 'me', 'access_level': ${b.level}}" }},
+        '$P/repository/commits/$tip': {'id': '$tip'}, '$P/pipelines?sha=$tip&ref=main': [${pushed("success", 90, tip)}],
+        '$P/repository/commits/${r.head}': ${if b.known { "{'id': '${r.head}'}" } else { GL_ABSENT }}, '$P/pipelines?sha=${r.head}': ${list(b.pipes)}
+        """)
+    for p in b.pipes { step = with(step, "'$P/pipelines/${text_of(at(parse(p) catch { Wrong { .. } => .Null }, "id"))}/bridges': []") }
+    if !b.protected.is_empty() { step = with(step, "'$P/protected_branches': ${b.protected}") }
+    with(step, b.routes)
+}
+
+priv fn guard(name: str, push: u64, owners: bool = false) -> str {
+    j("'name': '$name', 'merge_access_levels': [{'access_level': 40, 'user_id': null}], 'push_access_levels': [{'access_level': $push, 'user_id': null}], 'code_owner_approval_required': $owners")
+}
+
+priv fn plan_gitlab(mut s: Show) needs { World } fails { Wrong } {
+    if s.takes("plan_gitlab_routes") {
+        let r = s.repo(if s.real() { GL_REPO } else { "git@gitlab.com:group/sub/tool.git" })?
+        s.plan(r, glp(r, known: false))?.plans(0, "direct", ["notes: not_on_forge"])?
+        for (rule, codes) in [
+            (guard("main", 40), ""), (guard("ma*n", 40), ""), (guard("release/*", 40), "protection_hidden"), (guard("main", 0), "push_restricted"), (guard("main", 40, true), "review_required")
+            (j("'name': 'main', 'push_access_levels': [{'access_level': 40, 'user_id': null, 'group_id': 7}]"), "push_restricted")
+            (j("'name': 'main', 'push_access_levels': [{'access_level': 40, 'user_id': null, 'deploy_key_id': 8}]"), "push_restricted")
+        ] { s.plan(r, glp(r, protected: "[$rule]"))?.plans(0, if codes.is_empty() { "direct" } else { "request" }, ["direct: $codes"])? }
+        s.plan(r, glp(r, protected: GL_DENIED))?.plans(0, "request", ["direct: protection_hidden"])?
+        for level in [30u64, 0] { s.plan(r, glp(r, protected: "[${guard("main", 40)}]", level: level))?.plans(0, "request", ["direct: push_restricted rules_hidden"])? }
+    }
+    if s.takes("plan_gitlab_push_rules") {
+        let r = s.repo(GL_REPO)?
+        s.plan(r, glp(r, level: 30))?.plans(0, "request", ["direct: rules_hidden"])?
+        s.plan(r, glp(r, can_push: false))?.plans(0, "request", ["direct: no_push_access"])?
+        for (path, answer, codes) in [
+            ("push_rule", GL_ABSENT, ""), ("push_rule", "{'max_file_size': 0, 'commit_message_regex': '', 'reject_unsigned_commits': null}", ""), ("push_rule", "{'reject_unsigned_commits': true}", "unsigned_commits")
+            ("push_rule", "{'commit_message_regex': 'x'}", "rule_not_checked"), ("push_rule", "{'prevent_secrets': true}", "rule_not_checked")
+            ("approval_rules", "[{'approvals_required': 0}]", ""), ("approval_rules", "[{'approvals_required': 1}]", "review_required")
+            ("approval_rules", "[{'approvals_required': 1, 'protected_branches': [{'name': 'rel/*'}]}]", ""), ("approval_rules", GL_ABSENT, ""), ("approval_rules", GL_DENIED, "rules_hidden")
+        ] { s.plan(r, glp(r, routes: "'$P/$path': $answer"))?.plans(0, if codes.is_empty() { "direct" } else { "request" }, ["direct: $codes"])? }
+    }
+    if s.takes("plan_gitlab_pipelines") {
+        let r = s.repo(GL_REPO)?
+        let need = "'only_allow_merge_if_pipeline_succeeds': true"
+        let green = pipe(sha: r.head.clone())
+        let got = s.plan(r, glp(r, pipes: [green.clone()], more: need.clone()))?
+        got.plans(0, "verified_fast_forward")?
+        check(got.advice("pipeline").starts_with("reuse"), got.out)?
+        for (p, act) in [(pipe(status: "failed", sha: r.head.clone()), "fix"), (pipe(status: "running", sha: r.head.clone()), "wait"), (pipe(status: "skipped", sha: r.head.clone()), "run"), (pipe(sha: r.head.clone(), source: "web"), "run"), (pipe(sha: C), "run")] {
+            let got = s.plan(r, glp(r, pipes: [p.clone()], more: need.clone()))?
+            got.plans(0, "request")?
+            check(got.advice("pipeline").starts_with("$act:"), got.out)?
+        }
+        let got = s.plan(r, glp(r, pipes: [green.clone()], more: "$need, 'merge_pipelines_enabled': true"))?
+        got.plans(0, "request", ["verified_fast_forward: check_not_passed"])?
+        contains(got.advice("pipeline"), "merged result")?
+        s.plan(r, glp(r, pipes: [green], more: "$need, 'merge_trains_enabled': true"))?.plans(0, "queue", ["request:", "direct: queue_required checks_required"])?
+        let train = "'merge_trains_enabled': true, 'merge_train_enforcement': 'enforce_for_all_users'"
+        s.plan(r, glp(r, more: train.clone()))?.plans(0, "queue", ["request: queue_required"])?
+        s.plan(r, glp(r, protected: "[${guard("main", 40)}]", level: 30, more: train.clone()))?.plans(0, "request", ["queue: no_merge_access"])?
+        s.plan(r, glp(r, more: "'only_allow_merge_if_pipeline_succeeds': null"))?.plans(0, "request", ["direct: requirements_unknown"])?
+    }
+    if s.takes("plan_gitlab_newest_pipeline_counts") {
+        let r = s.repo(GL_REPO)?
+        let need = "'only_allow_merge_if_pipeline_succeeds': true"
+        let old = pipe(id: 80, sha: r.head.clone(), source: "push", ref: "topic")
+        let new = pipe(status: "skipped", id: 81, sha: r.head.clone(), source: "push", ref: "topic")
+        s.plan(r, glp(r, pipes: [old.clone()], more: need.clone()))?.plans(0, "verified_fast_forward")?
+        s.plan(r, glp(r, pipes: [new, old.clone()], more: need.clone()))?.plans(0, "request")?
+        s.plan(r, glp(r, pipes: [old], more: need.clone(), routes: "'$P/pipelines/80/bridges': [${bridge("child", "failed", 95)}], '$P/pipelines/95/bridges': []"))?.plans(0, "request")?
+        let got = s.plan(r, glp(r, can_push: false, protected: "[${guard("main", 40)}]", level: 30))?
+        got.plans(0, "request")?
+        same(got.get("next.0"), "git push -u origin topic")?
+    }
+}
