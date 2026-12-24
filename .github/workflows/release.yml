@@ -222,8 +222,6 @@ jobs:
     permissions:
       attestations: read
       contents: write
-    outputs:
-      published: ${{ steps.check.outputs.published }}
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: v${{ needs.plan.outputs.version }}
@@ -254,25 +252,51 @@ jobs:
             conventional-changelog-conventionalcommits@10.4.3
         env:
           GITHUB_TOKEN: ${{ github.token }}
-      - name: Check the published release
-        id: check
-        run: |
-          if [ -z "$(git ls-remote origin "refs/tags/$TAG")" ]; then
-            echo "::notice::main moved on, so a newer run releases this commit"
-            exit 0
-          fi
-          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .immutable)" = true
-          gh release download "$TAG" --dir published
-          diff -r dist published
-          echo published=true >> "$GITHUB_OUTPUT"
       - name: Explain how to recover
         if: failure()
         run: |
           echo "::error::Rerun the failed jobs. If $TAG has a tag but no published release, delete its draft and push a fix, which releases the next version."
 
-  formula:
+  # SAFETY: "publish" runs npm packages that could change its files and tools, so a fresh machine checks what it published.
+  check:
     needs: [plan, publish]
-    if: ${{ !cancelled() && needs.publish.outputs.published == 'true' }}
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      attestations: read
+      contents: read
+    outputs:
+      published: ${{ steps.check.outputs.published }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v${{ needs.plan.outputs.version }}
+    steps:
+      - name: Check the published release
+        id: check
+        run: |
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .ref")
+          if [ -z "$tag" ]; then
+            echo "::notice::main moved on, so a newer run releases this commit"
+            exit 0
+          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .immutable)" = true
+          gh release download "$TAG" --dir published
+          cd published
+          version=${TAG#v}
+          printf '%s\n' checksums.txt "git-ship-$version-"{linux-arm64,linux-x86_64,macos-arm64}.tar.gz | diff - <(LC_ALL=C ls)
+          sha256sum -- *.tar.gz | diff - <(LC_ALL=C sort -k 2 checksums.txt)
+          for archive in *.tar.gz; do
+            gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref refs/heads/main --source-digest "$GITHUB_SHA"
+          done
+          echo published=true >> "$GITHUB_OUTPUT"
+
+  formula:
+    needs: [plan, check]
+    if: ${{ !cancelled() && needs.check.outputs.published == 'true' }}
     runs-on: macos-26
     timeout-minutes: 15
     permissions:
