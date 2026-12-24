@@ -147,6 +147,14 @@ priv fn gl_pipelines(mut s: Show) needs { World } fails { Wrong } {
         s.gl([gl(more: "'detailed_merge_status': null")])?.expect(1, "attention", "merge_blocked")?
         s.gl([gl(pipe: pipe(status: "running"), jobs: [], status: "conflict")])?.expect(1, "attention", "conflicts")?
         s.gl([gl(status: "checking")], args: ["--timeout", "400ms"])?.expect(3, "timeout", "merge_state_computing")?
+        let quick: Vec<str> = ["--merge-wait", "300ms"]
+        let r = s.gl([gl(status: "unchecked")], args: quick)?
+        r.expect(1, "attention", "merge_state_unknown")?
+        check(r.ms >= 300, "it stopped after ${r.ms} ms")?
+        s.gl([gl(status: "unchecked")], args: ["--merge-wait", "100ms", "--timeout", "900ms", "--since", r.cursor()])?.expect(3, "timeout", "merge_state_unknown")?
+        s.gl([gl(status: "unchecked"), gl()], args: ["--merge-wait", "20s"])?.expect(0, "ready", "")?
+        s.gl([gl(status: "checking", pipe: pipe(status: "running"))], args: ["--merge-wait", "100ms", "--timeout", "900ms"])?.expect(3, "timeout")?
+        s.gl([gl(status: "unchecked")], cmd: ONCE, fast: false)?.expect(3, "pending", "merge_state_computing")?
         s.gl([gl(status: "draft_status", more: "'draft': true")])?.expect(1, "attention", "draft")?
     }
     if s.takes("gl_head_change") {

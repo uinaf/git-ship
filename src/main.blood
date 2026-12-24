@@ -24,15 +24,16 @@ Options
   --remote <name>    the remote to use (what git push would use)
 
 Options for watch and status
-  --since <cursor>   continue from an earlier report; watch then stays quiet until there is news
-  --head <sha>       the commit you just pushed; wait for the forge to show it
-  --branch <name>    the branch a commit was pushed to; ignore runs from elsewhere
-  --own              wake for comments from your own account too
-  --timeout <time>   stop waiting after this long (watch 30m, status 2m)
-  --interval <time>  time between reads (30s; longer while GitHub sends events)
-  --settle <time>    how long finished checks must stay unchanged (1m)
-  --appear <time>    how long to wait for a first check (2m)
-  --bot-wait <time>  how long to wait for a requested bot review (5m)
+  --since <cursor>     continue from an earlier report; watch then stays quiet until there is news
+  --head <sha>         the commit you just pushed; wait for the forge to show it
+  --branch <name>      the branch a commit was pushed to; ignore runs from elsewhere
+  --own                wake for comments from your own account too
+  --timeout <time>     stop waiting after this long (watch 30m, status 2m)
+  --interval <time>    time between reads (30s; longer while GitHub sends events)
+  --settle <time>      how long finished checks must stay unchanged (1m)
+  --appear <time>      how long to wait for a first check (2m)
+  --bot-wait <time>    how long to wait for a requested bot review (5m)
+  --merge-wait <time>  how long the forge may take to say if it can merge (2m)
 
 Options for plan
   --base <branch>    the branch to land on (the default branch)
@@ -124,7 +125,7 @@ pub struct WatchOptions {
 pub fn parse_watch(argv: Vec<str>) -> WatchOptions fails { Usage } {
     let o = WatchOptions { once: argv[0] == "status" }
     if o.once { o.timeout = 120_000_000_000 }
-    for a in split_args(argv, ["--json", "--own"], ["--remote", "--since", "--head", "--branch", "--timeout", "--interval", "--settle", "--appear", "--bot-wait"])? {
+    for a in split_args(argv, ["--json", "--own"], ["--remote", "--since", "--head", "--branch", "--timeout", "--interval", "--settle", "--appear", "--bot-wait", "--merge-wait"])? {
         let value = a.value.clone()
         match a.name {
             "" => {
@@ -144,6 +145,7 @@ pub fn parse_watch(argv: Vec<str>) -> WatchOptions fails { Usage } {
             "--interval" => { o.interval = time_for(a)? }
             "--settle" => { o.patience.settle = time_for(a)? }
             "--appear" => { o.patience.appear = time_for(a)? }
+            "--merge-wait" => { o.patience.merge = time_for(a)? }
             _ => { o.patience.bots = time_for(a)? }
         }
     }

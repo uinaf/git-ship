@@ -122,6 +122,7 @@ A person has to act on these. Tell the user, then resume:
 | `approval_outdated` | The approval names an older head. |
 | `workflow_approval`, `manual_action` | Someone must approve or start a workflow, job or deployment. |
 | `rules_unmet`, `merge_blocked` | The forge blocks the merge for another reason. |
+| `merge_state_unknown` | The forge never said whether it can merge. Opening its page can settle it. |
 | `landed_revision_unknown` | It merged, but the forge names no commit. |
 
 These pass by themselves:

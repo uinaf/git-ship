@@ -77,6 +77,8 @@ struct Watch {
     running: bool = false
     /// An event can arrive before the forge shows its change, so the read after it needs a second one soon.
     fresh: bool = false
+    /// Since when only the merge state is missing.
+    stuck: Option<u64> = .None
 }
 
 @derive(Copy)
@@ -245,6 +247,13 @@ priv fn forget_solved(mut s: Watch, mut next: Memory, reasons: Vec<Reason>) {
     s.memory = .Some(m)
 }
 
+/// Whether the forge only has to say if the change can merge. A forge can take forever over that.
+priv fn only_computing(snap: Snapshot, reasons: Vec<Reason>) -> bool {
+    let computing = false
+    for r in reasons { if r.code == .MergeStateComputing { computing = true } else if !snap.blockers.contains(r) { return false } }
+    computing
+}
+
 priv fn settle(mut s: Watch, snap: Snapshot, seen: str, quiet: str, blockers: Vec<Reason>, notes: Vec<Reason>, bots: Vec<Reason>, empty: bool, now: u64) -> bool needs { std.sys.Stdio } {
     let held = holds(mut s.hold, Finished { signature: signature(snap), empty, bots: bots.len() > 0 }, now, s.q.patience)
     let extra = snap.notes.clone()
@@ -281,6 +290,8 @@ priv fn after_read(mut s: Watch, snap: Snapshot, now: u64, pause: u64) -> Next n
     s.started_well = true
     s.known = false
     s.running = false
+    let stuck: u64 = s.stuck ?? now
+    s.stuck = .None
     for c in snap.checks { if c.state is .Pending { s.running = true } }
     if lags(s.expected, snap) && (s.q.once || now - s.started < s.q.patience.appear) {
         start_memory(mut s, snap)?
@@ -356,7 +367,20 @@ priv fn after_read(mut s: Watch, snap: Snapshot, now: u64, pause: u64) -> Next n
             note("waiting: ${names(reasons)}", mut s.shown)
             s.hold.signature = ""
             s.last.outcome = .Pending
-            s.last.reasons = reasons
+            s.last.reasons = reasons.clone()
+            if only_computing(snap, reasons) {
+                s.stuck = .Some(stuck)
+                let told: Vec<Reason> = [reason(.MergeStateUnknown, "", .Some(snap.url.clone()))]
+                for b in snap.blockers { if reasons.contains(b) { told.push(b.clone()) } }
+                if !s.q.once && now - stuck >= s.q.patience.merge && !knows_already(mut s, told) {
+                    s.last.outcome = .Attention
+                    s.last.reasons = told.clone()
+                    for n in snap.notes { s.last.reasons.push(n.clone()) }
+                    next.told = fingerprints(told)
+                    s.last.cursor = .Some(encode_cursor(s.q.target, next))
+                    return .Done
+                }
+            }
         }
         .Settled { blockers, notes, bots, empty } => {
             if !s.landed() { forget_solved(mut s, mut next, blockers) }
