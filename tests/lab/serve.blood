@@ -22,23 +22,26 @@ layer Endpoint(root: str): http.Exchange needs { std.sys.Fs } {
 
 priv fn refusal(why: str) -> http.Response { http.Response.with_content_type(http.Response.text(500, "{\"message\":${quoted(why)}}"), "application/json") }
 
-priv fn desk_of(root: str, req: http.Request) -> Option<Desk> needs { std.sys.Fs } {
+/// The scenario that a request's token names.
+priv fn scenario_of(req: http.Request) -> Option<str> {
     let sent = "${std.text.from_utf8_lossy(req.header("authorization") ?? "")} ${std.text.from_utf8_lossy(req.header("private-token") ?? "")}"
     let start = (try sent.find("s3cret-")).ok() ?? return .None
     let rest: str = sent[start + 7..sent.len()].clone()
     let name: str = rest.split(" ")[0].clone()
-    if !name_like(name) { return .None }
-    (try Desk.open("$root/$name")).ok()
+    if name_like(name) { .Some(name) } else { .None }
 }
 
 priv fn respond(root: str, mut req: http.Request) -> http.Response needs { std.sys.Fs } fails { Wrong } {
     let query = std.text.from_utf8_lossy(req.query())
     let path = "${std.text.from_utf8_lossy(req.path())}${if query.is_empty() { "" } else { "?$query" }}"
     let method = req.method()
-    let .Some(d) = desk_of(root, req) else {
+    let .Some(name) = scenario_of(req) else {
         append("$root/strays", "$method $path\n")?
         return refusal("no credentials")
     }
+    // A client that git-ship stopped can leave a request behind, which arrives after its scenario ended.
+    if !exists("$root/$name/lab.json") { return refusal("the scenario is over") }
+    let d = Desk.open("$root/$name")?
     let answer: Answer = .Refused
     if path == "/api/graphql" && method == .Post {
         let body = parse(std.text.from_utf8_lossy(req.body_bytes()))?

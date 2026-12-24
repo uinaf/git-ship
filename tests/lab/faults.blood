@@ -234,10 +234,13 @@ priv fn gh_faults(mut s: Show) needs { World } fails { Wrong } {
         let told = s.gh([person.clone()])?
         told.expect(1, "attention", "review_requested")?
         let lost = "[0,2,\"Event stream closed, reconnecting.\\n\"]"
-        let polls = s.paced(busy(), "", [])?
-        let half = s.paced(busy(), "", [OPENED])?
-        let tenth = s.paced(person, told.cursor(), [OPENED])?
-        let cut = s.paced(person, told.cursor(), [OPENED, lost])?
+        let since = told.cursor()
+        let (polls, half, tenth, cut) = all {
+            s.paced(busy(), "", [])?,
+            s.paced(busy(), "", [OPENED])?,
+            s.paced(person, since, [OPENED])?,
+            s.paced(person, since, [OPENED, lost.clone()])?
+        }
         check(tenth * 2 < half && half * 10 < polls * 8 && cut > half, "$polls polls, $half while open, $tenth while calm, $cut after a cut")?
     }
     if s.takes("status_and_commits_do_not_listen") {
@@ -249,10 +252,11 @@ priv fn gh_faults(mut s: Show) needs { World } fails { Wrong } {
 }
 
 /// How often a watch reads the pull request in 8 seconds, with a pause of 250 ms.
-priv fn Show.paced(mut s: Show, step: str, since: str, events: Vec<str>) -> u64 needs { World } fails { Wrong } {
+priv fn Show.paced(s: Show, step: str, since: str, events: Vec<str>) -> u64 needs { World } fails { Wrong } {
     let args: Vec<str> = ["--interval", "250ms", "--timeout", "8s"]
     if !since.is_empty() { args.push("--since"); args.push(since.clone()) }
-    let r = s.gh([step.clone()], args: args, events: events.clone())?
+    let own = Show { setup: s.setup.clone(), want: "${s.want}-${since.len()}-${events.len()}" }
+    let r = own.gh([step.clone()], args: args, events: events.clone())?
     r.expect(3, "timeout")?
     r.reads(PULL)
 }

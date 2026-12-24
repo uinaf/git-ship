@@ -15,6 +15,8 @@ Test git-ship, from the root of its repository.
 
 """
 
+const SLOW: str = " silence_counts_only_while_the_stream_is_open conflicts_are_told_with_a_failure events_end_a_pause "
+
 priv fn scenarios(mut s: Show) needs { World } fails { Wrong } {
     github(mut s)?
     gitlab(mut s)?
@@ -22,9 +24,13 @@ priv fn scenarios(mut s: Show) needs { World } fails { Wrong } {
     cli(mut s)?
 }
 
-priv fn attempt(setup: Setup, name: str) -> str needs { World } {
+struct Played { why: str, ms: u64 }
+
+priv fn attempt(setup: Setup, name: str) -> Played needs { World } {
+    let started = std.sys.Clock.now()
     let s = Show { setup: setup.clone(), want: name.clone() }
-    try { scenarios(mut s)?; "" } catch { Wrong { why } => "run ${s.ran}: ${why.replace("\n", " ")}" }
+    let why = try { scenarios(mut s)?; "" } catch { Wrong { why } => "run ${s.ran}: ${why.replace("\n", " ")}" }
+    Played { why, ms: (std.sys.Clock.now() - started) / 1_000_000 }
 }
 
 priv fn part_of(text: str) -> (u64, u64) fails { Wrong } {
@@ -61,19 +67,19 @@ priv fn play_all(me: str, root: str, top: str, args: Vec<str>) -> bool needs { s
     let all = Show { setup: setup.clone() }
     scenarios(mut all)?
     for p in picked { if !all.names.contains(p) { fail wrong("no scenario $p") } }
-    // Plans take longest, so they start first.
+    // The slowest start first.
     let todo: Vec<str> = []
-    for plans in [true, false] { for n in all.names { if n.starts_with("plan_") == plans && (picked.is_empty() || picked.contains(n)) { todo.push(n.clone()) } } }
+    for plans in [true, false] { for n in all.names { if (n.starts_with("plan_") || SLOW.contains(" $n ")) == plans && (picked.is_empty() || picked.contains(n)) { todo.push(n.clone()) } } }
     todo = [todo[i].clone() for i in 0..todo.len() if i % parts == part - 1]
     let said = if clients {
         let server = start_server(me, top)?
         defer server.abort()
-        std.tasks.par_map_dynamic(todo, 1) { name => attempt(setup, name) }
-    } else { std.tasks.par_map_dynamic(todo, 1) { name => attempt(setup, name) } }
+        at_once(todo) { name => attempt(setup, name) }
+    } else { at_once(todo) { name => attempt(setup, name) } }
     let bad: u64 = 0
     let report = ""
     for i in 0..todo.len() {
-        if said[i].is_empty() { report.push("ok   ${todo[i]}\n") } else { report.push("FAIL ${todo[i]} ${said[i]}\n"); bad += 1 }
+        if said[i].why.is_empty() { report.push("ok   ${todo[i]} ${said[i].ms} ms\n") } else { report.push("FAIL ${todo[i]} ${said[i].why}\n"); bad += 1 }
     }
     let strays = lines_of("$top/strays")
     if !strays.is_empty() { report.push("FAIL requests without a known token: ${std.text.join(strays, "; ")}\n") }

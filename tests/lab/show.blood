@@ -1,6 +1,6 @@
 namespace lab
 
-bundle World = { std.sys.Fs, std.sys.Process, std.sys.Clock }
+bundle World = { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks }
 
 const MS: u64 = 1_000_000
 /// Far below what a hang or a missed wake-up takes, and far above a slow start.
@@ -110,6 +110,19 @@ priv fn alive(pid: str) -> bool needs { World } {
 }
 
 priv fn pause(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms)) }
+
+/// How much `at_once` does at once. Most of the work here is waiting, so this is more than a machine has processors.
+pub const WIDE: u64 = 16
+
+pub fn at_once<T: std.Shareable, U: ?Discard + std.Portable>(items: [T], f: |T| -> U from {}) -> Vec<U> needs { std.tasks.Tasks } {
+    let out: Vec<U> = []
+    scope(max_concurrency = 16) {
+        let tasks: Vec<std.tasks.Task<U, std.tasks.NoError>> = []
+        for i in 0..items.len() { tasks.push(fork { f(items[i]) }) }
+        for t in move tasks { out.push(std.tasks.Task.join_ok(move t)) }
+    }
+    out
+}
 
 /// The settings of a quick watch.
 priv fn Show.quick(s: Show) -> Vec<str> { ["--interval", "30ms", "--settle", "90ms", "--appear", "150ms", "--bot-wait", "250ms", "--timeout", if s.setup.brief { "6s" } else { "40s" }] }
