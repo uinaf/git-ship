@@ -172,6 +172,7 @@ pub fn branches(mut s: Show) needs { World } fails { Wrong } {
     if s.takes("branches_on_gitlab") {
         let r = s.repo(GL_REPO)?
         r.run(["switch -q main"])?
+        let _ = r.start("busy", r.base, "busy", "x\n")?
         let first = r.start("later", r.base, "later", "x\n")?
         let _ = r.save([("later", "y\n")])?
         let merged = r.start("merged", r.base, "merged", "x\n")?
@@ -185,8 +186,10 @@ pub fn branches(mut s: Show) needs { World } fails { Wrong } {
         let project = "'$P': {'id': 11, 'web_url': 'x', 'default_branch': 'main'}, '$P/repository/branches/main': {'name': 'main', 'commit': {'id': '$tip'}, 'protected': false}"
         let one = gl_named(names, [Asked { branch: "later", state: "merged", head: first }, Asked { branch: "squashed", state: "opened", head: A, from: "stranger/tool" }], "p2")
         let two = gl_named(names, [Asked { branch: "merged", state: "merged", head: merged }, Asked { branch: "open", state: "opened", head: open }], "", "p2")
-        let got = s.sort(r, j("$project, $one, $two"))?
-        got.sorted(["later keep commits_after_merge", "merged landed request_merged", "open keep request_open", "squashed landed same_patch", "topic keep worktree"], "git branch -D merged\ngit branch -D squashed")?
-        same(got.get("branches.1.reasons.0.detail"), "merge request !5 was merged at this commit")?
+        let crowd: Vec<Asked> = [Asked { branch: "busy", state: "opened", head: A, from: "stranger/tool" }, Asked { branch: "busy", state: "closed", head: B, from: "stranger/tool" }, Asked { branch: "later", state: "opened", head: A, from: "stranger/tool" }]
+        let got = s.sort(r, j("$project, $one, $two, ${gl_named("busy $names", crowd, "p2")}, ${gl_named("busy $names", crowd, "p2", "p2")}"))?
+        got.sorted(["busy unknown not_landed forge_unavailable", "later keep commits_after_merge", "merged landed request_merged", "open keep request_open", "squashed landed same_patch", "topic keep worktree"], "git branch -D merged\ngit branch -D squashed")?
+        same(got.get("branches.0.reasons.0.detail"), "the patch is not on main")?
+        same(got.get("branches.2.reasons.0.detail"), "merge request !5 was merged at this commit")?
     }
 }

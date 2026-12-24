@@ -123,6 +123,7 @@ priv fn mutants() -> Vec<Mutant> {
         Mutant { name: "believe an old request with the same name", file: "branches.blood", old: " && !(tip is .Some(there) && has_commit(there, r.change.head)?)", new: "", want: "branches_that_landed" }
         Mutant { name: "trust equal line numbers", file: "branches.blood", old: "if mine.starts[i].is_empty() && theirs.starts[i].is_empty() { continue }", new: "if mine.starts[i] == theirs.starts[i] { continue }", want: "branches_that_landed" }
         Mutant { name: "offer a branch whose requests were not all read", file: "branches.blood", old: "!proof.is_empty() && !crowded", new: "!proof.is_empty()", want: "branches_that_landed" }
+        Mutant { name: "give up on every name when one is crowded", file: "gitlab.blood", old: "            some = rest\n", new: "            for n in rest { out.crowded.push(n.clone()) }\n            some = []\n", want: "branches_on_gitlab" }
         Mutant { name: "look for a patch from the current folder", file: "branches.blood", old: ":(top,literal)", new: ":(literal)", want: "branches_compare_patches_with_care" }
         Mutant { name: "call a patch missing that is too large to compare", file: "branches.blood", old: "else { return .Unsure }\n            mine", new: "else { return .Absent }\n            mine", want: "branches_compare_patches_with_care" }
         Mutant { name: "miss an open request behind many others", file: "github.blood", old: "for _i in 0..MORE_PAGES {", new: "for _i in 0..0 {", want: "branches_that_landed" }
@@ -133,7 +134,7 @@ priv fn mutants() -> Vec<Mutant> {
         Mutant { name: "believe a stranger's branch with the same name", file: "branches.blood", old: "if r.ours || r.change.head == b.sha || (has_commit(b.sha, r.change.head)? && !(tip is .Some(there) && has_commit(there, r.change.head)?)) {", new: "if true {", want: "branches_on_gitlab" }
         Mutant { name: "miss commits after a merge from your fork", file: "branches.blood", old: " || (has_commit(b.sha, r.change.head)? && ", new: " || (false && ", want: "branches_that_landed" }
         Mutant { name: "hide that requests were not read", file: "branches.blood", old: "            notes.push(reason(.ForgeUnavailable,", new: "            let _ = (reason(.ForgeUnavailable,", want: "branches_say_what_was_not_checked" }
-        Mutant { name: "read one page of named requests", file: "gitlab.blood", old: "if !got.merge_requests.page_info.has_next_page { break }", new: "break", want: "branches_on_gitlab" }
+        Mutant { name: "read one page of named requests", file: "gitlab.blood", old: "if !got.merge_requests.page_info.has_next_page { return true }", new: "return true", want: "branches_on_gitlab" }
     ]
 }
 

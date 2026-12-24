@@ -493,24 +493,55 @@ priv fn gitlab_named(t: Target, place: str, base: str, names: Vec<str>, mut out:
         let end = std.num.min(at + NAMES_AT_ONCE, names.len())
         // A default branch of a busy project has thousands of requests from forks, and git-ship never judges it.
         let some = [n.clone() for n in names[at..end] if n != base]
-        let asked = std.text.join([std.json.encode(n) for n in some], ",")
         at = end
-        if asked.is_empty() { continue }
-        let after = ""
-        for page in 1..=NAMED_PAGES {
-            let raw = Client.query("query($$project:ID!,$$after:String){project(fullPath:$$project){fullPath mergeRequests(sourceBranches:[$asked],first:100,after:$$after,sort:UPDATED_DESC){pageInfo{hasNextPage endCursor} nodes{iid state webUrl diffHeadSha targetBranch sourceBranch sourceProject{fullPath}}}}}", if after.is_empty() { ["project=$place"] } else { ["project=$place", "after=$after"] })?
-            let .Some(got) = decode<GlNamedAnswer>(raw)?.data.project else { fail .Denied("the forge does not show $place") }
-            for m in got.merge_requests.nodes {
-                let from = if m.source_project is .Some(s) { s.full_path.clone() } else { "" }
-                let number = std.num.parse_u64(m.iid) catch { _ => fail ReadError.Transient("the forge returned an unusable number") }
-                let change = Change { project: place.clone(), number, url: m.web_url.clone(), head: m.diff_head_sha.clone() ?? "", open: m.state == "opened" || m.state == "locked", merged: m.state == "merged" }
-                out.found.push(NamedRequest { branch: m.source_branch.clone(), change, base: m.target_branch.clone(), to_default: m.target_branch == base, ours: from.ascii_lower_str() == t.project.ascii_lower_str() })
+        while !some.is_empty() {
+            let found: Vec<NamedRequest> = []
+            if named_pages(t, place, base, some, mut found)? {
+                for r in found { out.found.push(r.clone()) }
+                break
             }
-            if !got.merge_requests.page_info.has_next_page { break }
-            if page == NAMED_PAGES { for n in some { out.crowded.push(n.clone()) } }
-            after = got.merge_requests.page_info.end_cursor.clone() ?? ""
+            // One name fills the pages. Ask again for the others.
+            let busiest = most_used(found)
+            for r in found { if r.branch == busiest { out.found.push(r.clone()) } }
+            let rest = [n.clone() for n in some if n != busiest]
+            if rest.len() == some.len() { fail .Transient("unexpected forge response") }
+            out.crowded.push(busiest)
+            some = rest
         }
     }
+}
+
+priv fn most_used(found: Vec<NamedRequest>) -> str {
+    let best = ""
+    let most: u64 = 0
+    let seen: Vec<str> = []
+    for r in found {
+        if seen.contains(r.branch) { continue }
+        seen.push(r.branch.clone())
+        let n: u64 = 0
+        for x in found { if x.branch == r.branch { n += 1 } }
+        if n > most { most = n; best = r.branch.clone() }
+    }
+    best
+}
+
+/// Whether these are all the requests from branches with these names.
+priv fn named_pages(t: Target, place: str, base: str, names: Vec<str>, mut found: Vec<NamedRequest>) -> bool needs { Client } fails { ReadError } {
+    let asked = std.text.join([std.json.encode(n) for n in names], ",")
+    let after = ""
+    for _page in 0..NAMED_PAGES {
+        let raw = Client.query("query($$project:ID!,$$after:String){project(fullPath:$$project){fullPath mergeRequests(sourceBranches:[$asked],first:100,after:$$after,sort:UPDATED_DESC){pageInfo{hasNextPage endCursor} nodes{iid state webUrl diffHeadSha targetBranch sourceBranch sourceProject{fullPath}}}}}", if after.is_empty() { ["project=$place"] } else { ["project=$place", "after=$after"] })?
+        let .Some(got) = decode<GlNamedAnswer>(raw)?.data.project else { fail .Denied("the forge does not show $place") }
+        for m in got.merge_requests.nodes {
+            let from = if m.source_project is .Some(s) { s.full_path.clone() } else { "" }
+            let number = std.num.parse_u64(m.iid) catch { _ => fail ReadError.Transient("the forge returned an unusable number") }
+            let change = Change { project: place.clone(), number, url: m.web_url.clone(), head: m.diff_head_sha.clone() ?? "", open: m.state == "opened" || m.state == "locked", merged: m.state == "merged" }
+            found.push(NamedRequest { branch: m.source_branch.clone(), change, base: m.target_branch.clone(), to_default: m.target_branch == base, ours: from.ascii_lower_str() == t.project.ascii_lower_str() })
+        }
+        if !got.merge_requests.page_info.has_next_page { return true }
+        after = got.merge_requests.page_info.end_cursor.clone() ?? ""
+    }
+    false
 }
 
 pub fn gitlab_commit(t: Target, sha: str, branch: Option<str>, viewer: str) -> Snapshot needs { Client } fails { ReadError } {

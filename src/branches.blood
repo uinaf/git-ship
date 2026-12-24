@@ -230,6 +230,7 @@ priv fn judge(b: LocalBranch, kind: ForgeKind, base: str, on_base: bool, tip: Op
             break
         }
     }
+    let crowded = all.crowded.contains(b.name) || all.crowded.contains(b.upstream)
     let missing = "the patch was not compared"
     if proof.is_empty() && tip is .Some(there) {
         match same_patch(b, there)? {
@@ -239,9 +240,8 @@ priv fn judge(b: LocalBranch, kind: ForgeKind, base: str, on_base: bool, tip: Op
         }
     }
     if proof.is_empty() && other.is_empty() && holds.is_empty() {
-        other.push(reason(.NotLanded, if read { "no matching request, and $missing" } else { missing }, .None))
+        other.push(reason(.NotLanded, if read && !crowded { "no matching request, and $missing" } else { missing }, .None))
     }
-    let crowded = all.crowded.contains(b.name) || all.crowded.contains(b.upstream)
     if crowded { other.push(reason(.ForgeUnavailable, "too many requests use this branch name to read them all", .None)) }
     let state: Fate = if !holds.is_empty() { .Keep } else if !proof.is_empty() && !crowded { .Landed } else { .Unknown }
     let reasons = holds
