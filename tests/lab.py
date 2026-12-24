@@ -949,7 +949,7 @@ def gl_a_name_does_not_make_a_bot():
 @case
 def status_reads_once():
     r = GH.run([gh(pull(A, [run()]))], cmd="status", fast=False).expect(0, "ready", [])
-    assert r.ms < SOON and len(r.calls) == 4
+    assert r.ms < SOON and len(r.calls) == 3
     GH.run([gh(pull(A, [run(conclusion=None)]))], cmd="status", fast=False).expect(3, "pending", ["check_pending"])
     GH.run([gh(pull(A, isDraft=True), OPEN)], cmd="status", fast=False).expect(1, "attention", ["draft", "no_checks_observed"])
     first = GH.run([gh(pull(A), OPEN)], cmd="status", fast=False).expect(3, "pending", ["no_checks_observed"])
