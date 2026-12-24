@@ -1813,6 +1813,32 @@ def approvals_do_not_wake():
     for body, want in (("", []), ("<!-- marker -->\n", []), ("Fix the typo first", ["feedback"])):
         done = gh(pull(A, [run()], reviews={"nodes": [post("r1", state="APPROVED", body=body)]}))
         GH.run([busy, done]).expect(1 if want else 0, "attention" if want else "ready", want)
+    withdrawn = lambda body: gh(pull(A, [run()], reviews={"nodes": [post("r1", state="DISMISSED", body=body)]}))
+    GH.run([busy, withdrawn("<!-- marker -->")]).expect(0, "ready", [])
+    GH.run([busy, withdrawn("Fix the typo first")]).expect(1, "attention", ["feedback"])
+
+
+@case
+def conflicts_are_told_with_a_failure():
+    seen = lambda state, **kw: gh(pull(A, [run(conclusion="FAILURE")], mergeStateStatus=state, **kw))
+    GH.run([seen("UNKNOWN"), seen("DIRTY")]).expect(1, "attention", ["conflicts", "check_failed"])
+    r = GH.run([seen("UNKNOWN")]).expect(1, "attention", ["check_failed", "merge_state_computing"])
+    assert len([c for c in r.calls if c in GH.ticks]) == 2, r.calls
+    GH.run([seen("UNKNOWN")], cmd="status", fast=False).expect(1, "attention", ["check_failed", "merge_state_computing"])
+    GH.run([seen("UNKNOWN")], "--interval", "30s", "--timeout", "2s").expect(1, "attention", ["check_failed", "merge_state_computing"])
+    first = GH.run([seen("BLOCKED")]).expect(1, "attention", ["check_failed"])
+    GH.run([seen("UNKNOWN")], "--since", first.cursor, "--timeout", "4s").expect(3, "timeout", ["check_failed"])
+    both = GH.run([seen("DIRTY")]).expect(1, "attention", ["conflicts", "check_failed"])
+    GH.run([seen("UNKNOWN"), seen("UNKNOWN"), seen("DIRTY")], "--since", both.cursor, "--timeout", "4s").expect(3, "timeout", ["conflicts", "check_failed"])
+
+
+@case
+def a_followed_merge_keeps_the_head():
+    done = {"graphql:pull:acme/tool:7": pull(A, state="MERGED", mergeCommit={"oid": M})}
+    wait, good = (merge(done, landed(M, runs=[action(conclusion=c)])) for c in (None, "success"))
+    lab = Lab("gh", "github.com", GH.url, ["graphql:commit:acme/tool:" + M])
+    r = lab.run([wait, wait, good]).expect(0, "runs_passed", [], head=A, landed=M)
+    lab.run([good], "--since", r.cursor).expect(0, "runs_passed", [], previous=None, head=A)
 
 
 @case

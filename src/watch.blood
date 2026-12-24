@@ -69,6 +69,8 @@ struct Watch {
     trouble: Option<Reason> = .None
     /// After one good read, an outage is something to wait out.
     started_well: bool = false
+    /// A forge starts to look for conflicts when someone reads the change. The next read can name them.
+    read_twice: bool = false
 }
 
 @derive(Copy)
@@ -226,6 +228,7 @@ priv fn knows_already(mut s: Watch, reasons: Vec<Reason>) -> bool needs { std.sy
 
 /// Forgets a blocker once it is gone, so that it counts as new if it comes back.
 priv fn forget_solved(mut s: Watch, mut next: Memory, reasons: Vec<Reason>) {
+    if s.merged.is_some() { return }
     for r in reasons { if r.code == .MergeStateComputing { return } }
     let .Some(m) = s.memory.clone() else { return }
     let now = fingerprints(reasons)
@@ -318,11 +321,21 @@ priv fn after_read(mut s: Watch, snap: Snapshot, now: u64, pause: u64) -> Next n
             return .Done
         }
         .Attention(reasons) => {
-            forget_solved(mut s, mut next, reasons)
+            let computing = [r.clone() for r in snap.waits if r.code == .MergeStateComputing]
+            let soon = std.num.min(s.q.interval, RETRY_WAIT_NS)
+            let again = computing.len() > 0 && !s.read_twice && !s.q.once && now + soon < s.deadline
+            s.read_twice = computing.len() > 0
+            if again {
+                s.last.outcome = .Pending
+                s.last.reasons = reasons.clone()
+                return .Pause(soon)
+            }
+            if computing.is_empty() { forget_solved(mut s, mut next, reasons) }
             if !knows_already(mut s, reasons) {
                 s.last.outcome = .Attention
                 s.last.reasons = reasons.clone()
                 for n in snap.notes { s.last.reasons.push(n.clone()) }
+                for c in computing { s.last.reasons.push(c.clone()) }
                 next.told = fingerprints(reasons)
                 s.last.cursor = .Some(encode_cursor(s.q.target, next))
                 return .Done
