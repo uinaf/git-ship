@@ -7,5 +7,6 @@ commit titles, builds, signs the macOS binary, publishes the release and updates
 
 - The source always says `0.0.0`. Never set a version by hand.
 - Before 1.0.0, a breaking change raises the middle number.
-- A pull request that changes the packaging rehearses the release and publishes nothing.
-  To rehearse any other branch, run the workflow by hand on it.
+- Pull requests that change packaging or the release workflow rehearse installation without signing or publishing.
+  Run the workflow by hand to rehearse on any branch, including `main`.
+- If publication stops, follow the [shared recovery steps](https://github.com/uinaf/.github#publish-cli-archives) with the original run.

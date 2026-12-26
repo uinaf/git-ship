@@ -5,7 +5,7 @@ on:
     branches: [main]
   workflow_dispatch:
   pull_request:
-    paths: [packaging/**, .releaserc.json, .github/workflows/release.yml]
+    paths: [packaging/**, .github/workflows/release.yml]
 
 permissions: {}
 
@@ -16,38 +16,17 @@ concurrency:
 
 jobs:
   plan:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-26.04
-    timeout-minutes: 5
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
-      contents: write
-    outputs:
-      version: ${{ steps.next.outputs.new_release_version }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Read the next version from the commits
-        id: next
-        uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
-        with:
-          semantic_version: 26.0.3
-          dry_run: true
-          extra_plugins: |
-            @semantic-release/commit-analyzer@14.0.0
-            @semantic-release/release-notes-generator@15.0.1
-            @semantic-release/github@13.0.2
-            conventional-changelog-conventionalcommits@10.4.3
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
+      contents: read
+    uses: uinaf/.github/.github/workflows/plan-cli.yml@60ac220776f17addfa0ba98385b4103ae91c3ce2 # v4.12.0
 
   # Without a version from "plan" this is a rehearsal: it signs and publishes nothing.
   build:
     needs: plan
     if: >-
       !cancelled() && (needs.plan.result == 'skipped' ||
-      needs.plan.result == 'success' && (needs.plan.outputs.version != '' || github.event_name == 'workflow_dispatch'))
+      needs.plan.result == 'success' && needs.plan.outputs.version != '')
     strategy:
       fail-fast: false
       matrix:
@@ -147,6 +126,8 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -164,7 +145,8 @@ jobs:
         run: |
           sha256sum "git-ship-$VERSION-"{macos-arm64,linux-x86_64,linux-arm64}.tar.gz > checksums.txt
           cat checksums.txt
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
           path: dist/
@@ -188,7 +170,8 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release
+          artifact-ids: ${{ needs.checksums.outputs.artifact-id }}
+          merge-multiple: true
           path: dist
       - uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f # 2026.12.21.1
       - name: Install with Homebrew
@@ -198,7 +181,7 @@ jobs:
         run: packaging/trial.sh "$VERSION" dist
 
   attest:
-    needs: [plan, trial]
+    needs: [plan, checksums, trial]
     if: ${{ !cancelled() && needs.trial.result == 'success' && needs.plan.outputs.version != '' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -208,110 +191,45 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release
+          artifact-ids: ${{ needs.checksums.outputs.artifact-id }}
+          merge-multiple: true
           path: dist
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: dist/*.tar.gz
 
   publish:
-    needs: [plan, attest]
-    if: ${{ !cancelled() && needs.attest.result == 'success' }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    needs: [plan, checksums, attest]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
-      attestations: read
+      actions: read
       contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      TAG: v${{ needs.plan.outputs.version }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release
-          path: dist
-      - name: Check the attestations
-        run: |
-          for archive in dist/*.tar.gz; do
-            gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
-              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
-              --source-ref refs/heads/main --source-digest "$GITHUB_SHA"
-          done
-      - name: Publish the release
-        uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
-        with:
-          semantic_version: 26.0.3
-          extra_plugins: |
-            @semantic-release/commit-analyzer@14.0.0
-            @semantic-release/release-notes-generator@15.0.1
-            @semantic-release/github@13.0.2
-            conventional-changelog-conventionalcommits@10.4.3
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-      - name: Explain how to recover
-        if: failure()
-        run: |
-          echo "::error::Rerun the failed jobs. If $TAG has a tag but no published release, delete its draft and push a fix, which releases the next version."
-
-  # SAFETY: "publish" runs npm packages that could change its files and tools, so a fresh machine checks what it published.
-  check:
-    needs: [plan, publish]
-    if: ${{ !cancelled() && needs.publish.result == 'success' }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    permissions:
       attestations: read
-      contents: read
-    outputs:
-      published: ${{ steps.check.outputs.published }}
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      TAG: v${{ needs.plan.outputs.version }}
-    steps:
-      - name: Check the published release
-        id: check
-        run: |
-          tag=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .ref")
-          if [ -z "$tag" ]; then
-            echo "::notice::main moved on, so a newer run releases this commit"
-            exit 0
-          fi
-          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .immutable)" = true
-          gh release download "$TAG" --dir published
-          cd published
-          version=${TAG#v}
-          printf '%s\n' checksums.txt "git-ship-$version-"{linux-arm64,linux-x86_64,macos-arm64}.tar.gz | diff - <(LC_ALL=C ls)
-          sha256sum -- *.tar.gz | diff - <(LC_ALL=C sort -k 2 checksums.txt)
-          for archive in *.tar.gz; do
-            gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
-              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
-              --source-ref refs/heads/main --source-digest "$GITHUB_SHA"
-          done
-          echo published=true >> "$GITHUB_OUTPUT"
-
-  inspect:
-    needs: [plan, check]
-    if: ${{ needs.check.outputs.published == 'true' }}
-    permissions:
-      contents: read
-      attestations: read
-    uses: uinaf/.github/.github/workflows/inspect-release.yml@82e9a847f97d53512355f9bd388a7eebac204ee5 # v4.6.0
+    uses: uinaf/.github/.github/workflows/publish-cli.yml@60ac220776f17addfa0ba98385b4103ae91c3ce2 # v4.12.0
     with:
+      artifact-id: ${{ needs.checksums.outputs.artifact-id }}
+      notes-id: ${{ needs.plan.outputs.notes-id }}
       tag: v${{ needs.plan.outputs.version }}
       checksums: checksums.txt
-      archives: |
+      archives: &archives |
         git-ship-${{ needs.plan.outputs.version }}-linux-arm64.tar.gz
         git-ship-${{ needs.plan.outputs.version }}-linux-x86_64.tar.gz
         git-ship-${{ needs.plan.outputs.version }}-macos-arm64.tar.gz
 
+  inspect:
+    needs: [plan, publish]
+    if: needs.publish.outputs.state == 'complete'
+    permissions:
+      contents: read
+      attestations: read
+    uses: uinaf/.github/.github/workflows/inspect-release.yml@60ac220776f17addfa0ba98385b4103ae91c3ce2 # v4.12.0
+    with:
+      tag: v${{ needs.plan.outputs.version }}
+      checksums: checksums.txt
+      archives: *archives
+
   formula:
-    needs: [plan, check]
-    if: ${{ !cancelled() && needs.check.outputs.published == 'true' }}
+    needs: [plan, inspect]
     runs-on: ${{ vars.CI_RUNNER_MACOS || 'zci-macos' }}
     timeout-minutes: 15
     permissions:
@@ -359,7 +277,7 @@ jobs:
   # SAFETY: this job holds the key to the tap, so it must not run code from this repository.
   tap:
     needs: [plan, formula]
-    if: ${{ !cancelled() && needs.formula.outputs.latest == 'true' }}
+    if: needs.formula.outputs.latest == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     environment:
