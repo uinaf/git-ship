@@ -294,6 +294,21 @@ jobs:
           done
           echo published=true >> "$GITHUB_OUTPUT"
 
+  inspect:
+    needs: [plan, check]
+    if: ${{ needs.check.outputs.published == 'true' }}
+    permissions:
+      contents: read
+      attestations: read
+    uses: uinaf/.github/.github/workflows/inspect-release.yml@82e9a847f97d53512355f9bd388a7eebac204ee5 # v4.6.0
+    with:
+      tag: v${{ needs.plan.outputs.version }}
+      checksums: checksums.txt
+      archives: |
+        git-ship-${{ needs.plan.outputs.version }}-linux-arm64.tar.gz
+        git-ship-${{ needs.plan.outputs.version }}-linux-x86_64.tar.gz
+        git-ship-${{ needs.plan.outputs.version }}-macos-arm64.tar.gz
+
   formula:
     needs: [plan, check]
     if: ${{ !cancelled() && needs.check.outputs.published == 'true' }}
