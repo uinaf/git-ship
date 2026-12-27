@@ -10,6 +10,8 @@ Test git-ship, from the root of its repository.
       With --brief a watch that never ends gives up after 6 seconds.
   lab mutants [1/3]
       Break git-ship on purpose, and require the scenarios to notice.
+  lab measure <baseline> <candidate> <restored> [--extra-page] [--checks=501] [--delay=25|--delay=60]
+      Compare serial fake watches and print JSON lines. Delay is synthetic, in ms per request.
   lab guard <command...>
       Run a command only where it can't reach a real forge.
 
@@ -105,13 +107,13 @@ priv fn go(args: Vec<str>) -> u8 needs { std.sys.Host, std.tasks.Tasks } fails {
         }
         return 0
     }
-    if verb != "run" && verb != "mutants" { fail wrong(USAGE) }
+    if verb != "run" && verb != "mutants" && verb != "measure" { fail wrong(USAGE) }
     let me = std.sys.Process.self_path()?
     let root = std.sys.Fs.resolve(".")?
     let top = "${std.sys.Fs.resolve(std.sys.Env.var("TMPDIR") ?? "/tmp")?}/git-ship-lab-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
     std.sys.Fs.create_dir(top)?
     defer { let _ = try std.sys.Fs.remove_tree(top) }
-    let good = if verb == "run" { play_all(me, root, top, rest)? } else {
+    let good = if verb == "measure" { measure(me, root, top, rest)? } else if verb == "run" { play_all(me, root, top, rest)? } else {
         let (part, parts) = part_of(if rest.is_empty() { "1/1" } else { rest[0].clone() })?
         try_mutants(me, root, top, part, parts)?
     }

@@ -1,0 +1,144 @@
+namespace lab
+
+priv fn after_checks(n: u64) -> str { if n == 100 { "hundred" } else { "after$n" } }
+
+priv fn reviews() -> str {
+    let review = post("new", more: "'state': 'COMMENTED', 'submittedAt': '$T0'")
+    "'reviews': ${nodes([review])}"
+}
+
+/// Only the last job is required. Missing its failure lets the next poll hide it.
+priv fn jobs(count: u64, reviewed: bool = false) -> str {
+    let more = if reviewed { reviews() } else { "" }
+    let last = run(name: "job-$count", id: count, conclusion: "FAILURE").replace("@NOW", T0)
+    let first = ""
+    let rest: Vec<str> = []
+    let followups = (count - 1) / 100
+    for i in 0..=followups {
+        let start = i * 100
+        let end = std.num.min(start + 101, count)
+        let checks = [status("job-$n", "SUCCESS") for n in (start + 1)..end]
+        let response = if start + 100 < count {
+            pull(A, [], more, "'statusCheckRollup': {'contexts': ${page(checks, after_checks(start + 100))}}")
+        } else {
+            checks.push(last.clone())
+            pull(A, checks, more)
+        }
+        if i == 0 { first = response } else { rest.push("'$PULL:checks=${after_checks(start)}': $response") }
+    }
+    gh(first, ruled([need("job-$count")]), std.text.join(rest, ", "))
+}
+
+priv fn failed_job(n: u64) -> str { j("'code':'check_failed','detail':'job-$n','url':'https://github.com/acme/tool/runs/$n'") }
+
+struct Expected {
+    exit: u8
+    outcome: str
+    reasons: Vec<str> = []
+    head: str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    previous: Option<str> = .None
+    landed: Option<str> = .None
+}
+
+priv fn blocked(n: u64, reviewed: bool = false) -> Expected {
+    let reasons: Vec<str> = []
+    if reviewed { reasons.push(j("'code':'feedback','detail':'rev','url':'https://github.com/c/new'")) }
+    reasons.push(failed_job(n))
+    Expected { exit: 1, outcome: "attention", reasons }
+}
+
+/// Both client modes must match the script. Only the cursor is opaque.
+pub fn Got.report(g: Got, real: bool, want: Expected) -> str fails { Wrong } {
+    g.clean(want.exit)?
+    let host = if real { "localhost" } else { "github.com" }
+    let .Some(cursor) = at(g.json, "cursor").as_str() else { fail wrong("missing cursor") }
+    check(!cursor.is_empty(), "empty cursor")?
+    let expected = parse(j("""
+        'version':1,'outcome':'${want.outcome}',
+        'target':{'forge':'github','host':'$host','project':'acme/tool','target':'7'},
+        'url':'$GH_URL','previous':${std.json.encode(want.previous)},'head':'${want.head}','landed':${std.json.encode(want.landed)},
+        'reasons':${list(want.reasons)},'unread':[],'earlier_feedback':0,'leftovers':[]
+        """))?
+    if expected is .Object { keys, values } {
+        let .Object { keys: actual, .. } = g.json else { fail wrong("expected a report object") }
+        check(actual.len() == keys.len() + 1, "unexpected report fields: ${g.out}")?
+        for i in 0..keys.len() {
+            let key = keys[i].clone()
+            let .Some(value) = g.json.get_view(key) else { fail wrong("missing $key") }
+            if value.to_owned() != values[i] { fail wrong("$key: got ${value.encode()}, want ${values[i].encode()}") }
+        }
+    }
+    cursor
+}
+
+priv fn Got.changed(g: Got, real: bool) fails { Wrong } {
+    if g.code == 0 && g.get("outcome") == "ready" {
+        g.clean(0)?
+        fail wrong("resume forgot the previous head and reported ready")
+    }
+    let _ = g.report(real, Expected { exit: 1, outcome: "head_changed", head: B, previous: .Some(A) })?
+}
+
+priv fn watch_pages(mut s: Show) needs { World } fails { Wrong } {
+    let real = s.real()
+    if s.takes("gh_last_check_blocks") {
+        for n in [99u64, 100u64, 101u64] {
+            let clear = gh(pull(A, [run(name: "job-$n", id: 102)]), ruled([need("job-$n")]))
+            let r = s.gh([jobs(n), clear.clone()], args: ["--settle", "0ms"])?
+            let pages = r.reads("$PULL:checks=")
+            if n == 101 && r.code == 0 && r.get("outcome") == "ready" && pages == 0 {
+                r.clean(0)?
+                fail wrong("skipped check 101 and reported ready")
+            }
+            let cursor = r.report(real, blocked(n))?
+            check(pages == (if n == 101 { 1 } else { 0 }) && r.reads(PULL) == pages + 1, "check $n: $pages follow-up reads: ${std.text.join(r.calls, ", ")}")?
+            let _ = s.gh([clear], args: ["--since", cursor, "--settle", "0ms"])?.report(real, Expected { exit: 0, outcome: "ready" })?
+        }
+    }
+    if s.takes("gh_retry_split_head") {
+        let stale = "'reviewThreads': ${page([thread([post("old")])])}"
+        let checks = page([run(conclusion: "FAILURE")], "split")
+        let first = pull(A, [], stale, "'statusCheckRollup': {'contexts': $checks}")
+        let follow = "$PULL:checks=split:threads=Nw"
+        let changed = gh(first, "", "'$follow': ${pull(B, [run(id: 2)])}")
+        let fresh = gh(pull(B, [run(id: 2)]))
+        let r = s.gh([changed.clone(), fresh], args: ["--settle", "0ms"])?
+        if r.code == 1 && r.codes().contains("unresolved_thread") {
+            r.clean(1)?
+            fail wrong("mixed the old thread into the new head")
+        }
+        let _ = r.report(real, Expected { exit: 0, outcome: "ready", head: B })?
+        let pulls = [c.clone() for c in r.calls if c.starts_with(PULL)]
+        check(pulls == [PULL, follow, PULL], "expected a fresh read after the head moved: ${std.text.join(pulls, ", ")}")?
+        s.gh([changed])?.stops("the head moved while reading")?
+    }
+    if s.takes("gh_review_during_resume") {
+        let red = jobs(101)
+        let reviewed = jobs(101, true)
+        let cursor = s.gh([red.clone()])?.report(real, blocked(101))?
+        let r = s.gh([red, reviewed.clone()], args: ["--since", cursor])?
+        check(r.reads(PULL) == 4 && r.reads("$PULL:checks=hundred") == 2, "expected two complete polls")?
+        let next = r.report(real, blocked(101, true))?
+        let done = merged([action()], reviews())
+        let landed = s.gh([reviewed, done], args: ["--since", next])?
+        let again = landed.report(real, Expected { exit: 0, outcome: "runs_passed", landed: .Some(M) })?
+        let failure = j("'code':'check_failed','detail':'deploy','url':'https://github.com/r/1'")
+        let failed = merged([action(conclusion: "failure")], reviews())
+        let _ = s.gh([failed], args: ["--since", again])?.report(real, Expected { exit: 1, outcome: "runs_failed", landed: .Some(M), reasons: [failure] })?
+    }
+    if s.takes("gh_resume_pending") {
+        let waiting = j("'code':'check_pending','detail':'verify','url':'https://github.com/acme/tool/runs/1'")
+        let pending = Expected { exit: 3, outcome: "pending", reasons: [waiting] }
+        let start = s.gh([busy()], cmd: "status", fast: false)?.report(real, pending)?
+        let timed = s.gh([busy()], args: ["--since", start, "--timeout", "600ms"])?
+        let cursor = timed.report(real, Expected { outcome: "timeout", ..pending.clone() })?
+        let pushed = gh(pull(B, [run()]))
+        s.gh([pushed.clone()], args: ["--since", cursor.clone()])?.changed(real)?
+        if !real {
+            let hang = j("'$PULL': {'_exit': 0, '_hang': true}")
+            let stopped = s.gh([busy(), hang], args: ["--since", cursor.clone()], signal: INT)?
+            let interrupted = stopped.report(real, Expected { exit: 130, outcome: "interrupted", ..pending.clone() })?
+            s.gh([pushed], args: ["--since", interrupted])?.changed(real)?
+        }
+    }
+}

@@ -1,7 +1,7 @@
 namespace lab
 
 /// A bug to put in git-ship: `old` becomes `new` in one source file, and the scenario `want` must fail.
-struct Mutant { name: str, file: str, old: str, new: str, want: str }
+struct Mutant { name: str, file: str, old: str, new: str, want: str, symptom: str = "" }
 
 priv fn mutants() -> Vec<Mutant> {
     [
@@ -135,6 +135,10 @@ priv fn mutants() -> Vec<Mutant> {
         Mutant { name: "miss commits after a merge from your fork", file: "branches.blood", old: " || (has_commit(b.sha, r.change.head)? && ", new: " || (false && ", want: "branches_that_landed" }
         Mutant { name: "hide that requests were not read", file: "branches.blood", old: "            notes.push(reason(.ForgeUnavailable,", new: "            let _ = (reason(.ForgeUnavailable,", want: "branches_say_what_was_not_checked" }
         Mutant { name: "read one page of named requests", file: "gitlab.blood", old: "if !got.merge_requests.page_info.has_next_page { return true }", new: "return true", want: "branches_on_gitlab" }
+        Mutant { name: "drop the final check page", file: "github.blood", old: "more || p.review_threads.page_info.has_next_page", new: "p.review_threads.page_info.has_next_page", want: "gh_last_check_blocks", symptom: "skipped check 101 and reported ready" }
+        Mutant { name: "read the final check page twice", file: "github.blood", old: "vars.push(\"checks=$${r.checks_after}\")", new: "vars.push(\"checks=$${r.checks_after}\"); let _ = graphql(t, text, vars)?", want: "gh_last_check_blocks", symptom: "check 101: 2 follow-up reads" }
+        Mutant { name: "accept a new head halfway through a read", file: "github.blood", old: "if r.head != p.head_ref_oid { fail .Transient(\"the head moved while reading\") }", new: "r.head = p.head_ref_oid.clone()", want: "gh_retry_split_head", symptom: "mixed the old thread into the new head" }
+        Mutant { name: "forget the cursor on resume", file: "watch.blood", old: "memory: q.since.clone(), expected: head", new: "memory: .None, expected: head", want: "gh_resume_pending", symptom: "resume forgot the previous head and reported ready" }
     ]
 }
 
@@ -151,10 +155,12 @@ priv fn build(d: str) needs { World } fails { Wrong } {
     if got.status != .Code(0) { fail wrong("does not build\n${got.stdout}${got.stderr}") }
 }
 
-priv fn play(me: str, d: str, names: Vec<str>) -> str needs { World } fails { Wrong } {
+priv fn play(me: str, d: str, names: Vec<str>, expected: u8) -> std.sys.Output needs { World } fails { Wrong } {
     let args: Vec<str> = ["run", "git-ship", "--brief"]
     for n in names { args.push(n.clone()) }
-    tell(me, args, d)?.stdout
+    let got = tell(me, args, d)?
+    if got.status != .Code(expected) { fail wrong("expected runner exit $expected: ${got.stdout}${got.stderr}") }
+    got
 }
 
 priv fn copy(from: str, to: str) needs { World } fails { Wrong } { if tell("cp", ["-R", from.clone(), to.clone()], ".")?.status != .Code(0) { fail wrong("cannot copy $from") } }
@@ -174,21 +180,28 @@ priv fn catches(m: Mutant, me: str, top: str) needs { World } fails { Wrong } {
     write(path, text.replace(m.old, m.new))?
     defer { let _ = try write(path, text) }
     build("$top/$n")?
-    if !play(me, "$top/$n", [m.want.clone()])?.contains("FAIL ${m.want} ") { fail wrong("alive") }
+    let said = play(me, "$top/$n", [m.want.clone()], 1)?
+    for line in said.stdout.lines() {
+        if !line.starts_with("FAIL ${m.want} ") { continue }
+        if line.contains(": cannot start ") || line.contains(": cannot run git-ship") || line.contains(": interruption setup failed") { break }
+        if m.symptom.is_empty() || line.contains(m.symptom) { return }
+    }
+    fail wrong("alive or unexpected failure: ${said.stdout}${said.stderr}")
 }
 
 /// Breaks git-ship on purpose and requires the scenarios to notice.
 pub fn try_mutants(me: str, root: str, top: str, part: u64, parts: u64) -> bool needs { World, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
     let all = mutants()
     let mine = [all[i].clone() for i in 0..all.len() if i % parts == part - 1]
+    check(!mine.is_empty(), "no mutants in this part")?
     let healthy = "$top/healthy"
     make_dir(healthy)?
     for each in ["src", "skills", "package.blood", "package.lock"] { copy("$root/$each", "$healthy/$each")? }
     build(healthy)?
     let names: Vec<str> = []
     for m in mine { if !names.contains(m.want) { names.push(m.want.clone()) } }
-    let said = play(me, healthy, names)?
-    if !said.contains("${names.len()} passed, 0 failed") { fail wrong("the scenarios fail without any bug, so they can't prove anything\n$said") }
+    let said = play(me, healthy, names, 0)?
+    if !said.stdout.trim().ends_with("\n${names.len()} passed, 0 failed") { fail wrong("the scenarios fail without any bug, so they can't prove anything\n${said.stdout}${said.stderr}") }
     std.sys.Stdio.eprintln("passed  ${names.len()} scenarios without a bug")
     for n in 0..WIDE { copy(healthy, "$top/$n")? }
     let results = at_once(mine) { m => try { catches(m, me, top)?; "" } catch { Wrong { why } => why } }

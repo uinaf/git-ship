@@ -129,6 +129,7 @@ pub fn opened(number: u64 = 7, sha: str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a
 const ONCE: str = "status"
 
 pub fn github(mut s: Show) needs { World } fails { Wrong } {
+    watch_pages(mut s)?
     gh_checks(mut s)?
     gh_people(mut s)?
     gh_landing(mut s)?

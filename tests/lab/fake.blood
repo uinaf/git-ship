@@ -131,6 +131,7 @@ pub fn client(tool: str, args: Vec<str>) -> u8 needs { std.sys.Host } fails { Wr
     if has(args, ["config", "get"]) { return setting(d, tool, args)? }
     if has(args, ["event", "listen"]) { return listen(d, tool, args)? }
     if args.len() < 4 || !has(args, ["api", "--hostname", text_of(at(d.lab, "host"))]) { return give(d, d.refuse("$tool: wrong host: ${std.text.join(args, " ")}")?, false)? }
+    if std.sys.Env.var("LAB_DELAY_MS") is .Some(ms) { pause(std.num.parse_i64(ms) catch { _ => fail wrong("invalid synthetic delay") }) }
     if args[3] == "graphql" {
         let fields: Vec<(str, str)> = []
         let i: u64 = 4

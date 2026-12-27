@@ -1,0 +1,223 @@
+namespace lab
+
+const PAIRS: u64 = 30
+const FLOOR_NS: i64 = 10_000_000
+
+struct Trial {
+    setup: Setup
+    label: str
+    meter: Vec<str>
+    delay: u64
+    checks: u64
+    extra: bool
+    red: str
+    review: str
+}
+
+priv fn emit(line: str) needs { std.sys.Stdio } fails { Wrong } {
+    std.sys.Stdio.write_out("$line\n") catch { _ => fail wrong("cannot save sample") }
+}
+
+priv fn digest(path: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    let bytes = std.sys.Fs.read(path) catch { _ => fail wrong("cannot hash $path") }
+    sha256(bytes)
+}
+
+/// BSD time reports bytes; GNU time reports KiB. Keep process accounting separate from wall time.
+priv fn usage(err: str, darwin: bool) -> str fails { Wrong } {
+    let user = ""
+    let system = ""
+    let peak: u64 = 0
+    for line in err.lines() {
+        let words = [w.clone() for w in line.trim().replace("\t", " ").split(" ") if !w.is_empty()]
+        if words.len() < 2 { continue }
+        if words[0] == "user" { user = words[1].clone() }
+        if words[0] == "sys" { system = words[1].clone() }
+        if darwin && line.contains("maximum resident set size") { peak = std.num.parse_u64(words[0]) ?? 0 }
+        if !darwin && words[0] == "rss" { peak = (std.num.parse_u64(words[1]) ?? 0) * 1024 }
+    }
+    if user.is_empty() || system.is_empty() || peak == 0 { fail wrong("missing CPU or RSS from /usr/bin/time: $err") }
+    "'user_s':$user,'system_s':$system,'peak_bytes':$peak"
+}
+
+priv fn Trial.requests(t: Trial, resume: bool) -> Vec<str> {
+    let calls: Vec<str> = []
+    let followups = (t.checks - 1) / 100
+    for poll in 0..2 {
+        if poll == 1 && !resume { break }
+        calls.push(PULL.clone())
+        for page in 1..=followups {
+            let key = "$PULL:checks=${after_checks(page * 100)}"
+            calls.push(key.clone())
+            if t.extra { calls.push(key.clone()) }
+        }
+        if poll == 0 {
+            calls.push(RULES.clone())
+            calls.push(BRANCH.clone())
+        }
+    }
+    calls
+}
+
+priv fn Trial.sample(t: Trial, batch: str, pair: u64, workload: str, cursor: str) -> (i64, str) needs { std.sys.Host, std.tasks.Tasks } fails { Wrong } {
+    let startup = workload == "client"
+    let resume = workload == "resume"
+    let steps: Vec<str> = [t.red.clone()]
+    let args: Vec<str> = []
+    if resume {
+        steps.push(t.review.clone())
+        args = ["--since", cursor.clone()]
+    }
+    let s = Show { setup: t.setup.clone(), want: "measure" }
+    let fields = "'batch':'$batch','pair':$pair,'leg':'${t.label}','workload':'$workload'"
+    let next = ""
+    let ns: i64 = 0
+    try {
+        let g = s.gh(steps, args: args.clone(), patient: false, meter: t.meter.clone(), startup: startup, json: !startup, delay: t.delay)?
+        ns = g.ns.to_i64()
+        let wait: u64 = if resume { 30 } else { 0 }
+        let exit = if g.process_error.is_empty() { "${g.code}" } else { "null" }
+        fields.push(",'exit':$exit,'wall_ns':$ns,'interval_ms':$wait,'synthetic_wait_ms':${g.calls.len() * t.delay}")
+        fields.push(",'reads':${g.calls.len()},'requests':${std.json.encode(g.calls)},'clients':${g.env.len()},'launches':${g.launches}")
+        if !g.process_error.is_empty() { fail wrong(g.process_error) }
+        if startup {
+            g.clean(0)?
+            same(g.out.trim(), "me")?
+        } else {
+            g.json = parse(g.out)?
+            next = g.report(false, blocked(t.checks, resume))?
+            let expected = t.requests(resume)
+            check(g.calls == expected, "unexpected request order: want ${std.json.encode(expected)}")?
+        }
+        fields.push(",${usage(g.err, t.meter[0] == "-lp")?}")
+    } catch {
+        Wrong { why } => {
+            emit("{${fields.replace("'", "\"")},\"error\":${quoted(why)}}")?
+            fail wrong("$batch $pair ${t.label} $workload: comparison withheld: $why")
+        }
+    }
+    emit(j(fields))?
+    (ns, next)
+}
+
+priv fn Trial.watch_pair(t: Trial, batch: str, pair: u64) -> (i64, i64) needs { std.sys.Host, std.tasks.Tasks } fails { Wrong } {
+    let (initial, cursor) = t.sample(batch, pair, "initial", "")?
+    let (resume, _) = t.sample(batch, pair, "resume", cursor)?
+    (initial, resume)
+}
+
+priv fn median(sorted: Vec<i64>) -> i64 {
+    let middle = sorted.len() / 2
+    (sorted[middle - 1] + sorted[middle]) / 2
+}
+
+priv fn spread(times: Vec<i64>) -> str {
+    let ordered = times.clone()
+    ordered.sort()
+    "[${ordered[PAIRS / 4]},${median(ordered)},${ordered[3 * PAIRS / 4]}]"
+}
+
+/// Percentile interval for the median of the paired differences, resampling whole pairs.
+priv fn bounds(deltas: Vec<i64>) -> (i64, i64) {
+    let seed: u64 = 71
+    let medians: Vec<i64> = []
+    for _i in 0..4000 {
+        let draw: Vec<i64> = []
+        for _j in 0..PAIRS {
+            seed = seed * 48271 % 2147483647
+            draw.push(deltas[seed % PAIRS])
+        }
+        draw.sort()
+        medians.push(median(draw))
+    }
+    medians.sort()
+    (medians[99], medians[3900])
+}
+
+struct Pairs { left: Vec<i64> = [], right: Vec<i64> = [] }
+
+priv fn Pairs.summary(p: Pairs, batch: str, workload: str) -> (i64, i64) needs { std.sys.Stdio } fails { Wrong } {
+    let deltas = [p.right[i] - p.left[i] for i in 0..PAIRS]
+    let (low, high) = bounds(deltas)
+    deltas.sort()
+    let change = median(deltas)
+    emit(j("'batch':'$batch','summary':'$workload','baseline_ns':${spread(p.left)},'other_ns':${spread(p.right)},'paired_ns':$change,'ci95_ns':[$low,$high]"))?
+    (if change < 0 { -change } else { change }, low)
+}
+
+priv fn batch(left: Trial, right: Trial, name: str) -> Vec<(i64, i64)> needs { std.sys.Host, std.tasks.Tasks } fails { Wrong } {
+    let initial = Pairs {}
+    let resume = Pairs {}
+    for n in 1..=PAIRS {
+        let (a, b) = if n % 2 == 1 {
+            let first = left.watch_pair(name, n)?
+            (first, right.watch_pair(name, n)?)
+        } else {
+            let first = right.watch_pair(name, n)?
+            (left.watch_pair(name, n)?, first)
+        }
+        initial.left.push(a.0)
+        initial.right.push(b.0)
+        resume.left.push(a.1)
+        resume.right.push(b.1)
+    }
+    [initial.summary(name, "initial")?, resume.summary(name, "resume")?]
+}
+
+priv fn measure(me: str, root: str, top: str, args: Vec<str>) -> bool needs { std.sys.Host, std.tasks.Tasks } fails { Wrong } {
+    if args.len() < 3 { fail wrong(USAGE) }
+    let delay: u64 = 0
+    let checks: u64 = 101
+    let extra = false
+    for flag in args[3..args.len()] {
+        match flag {
+            "--extra-page" => { extra = true }
+            "--checks=501" => { checks = 501 }
+            "--delay=25" => { delay = 25 }
+            "--delay=60" => { delay = 60 }
+            _ => fail wrong(USAGE)
+        }
+    }
+    let meter: Vec<str> = match tell("uname", ["-s"], root)?.stdout.trim() {
+        "Darwin" => ["-lp"]
+        "Linux" => ["-f", "user %U\nsys %S\nrss %M"]
+        _ => fail wrong("need BSD or GNU /usr/bin/time")
+    }
+    let red = jobs(checks)
+    let review = jobs(checks, true)
+    let labels = ["baseline", "candidate", "restored"]
+    let trials: Vec<Trial> = []
+    let hashes: Vec<str> = []
+    for i in 0..3 {
+        let bin = std.sys.Fs.resolve(args[i]) catch { _ => fail wrong("missing ${labels[i]}") }
+        for previous in trials { check(previous.setup.bin != bin, "supply separate binaries for ${previous.label} and ${labels[i]}")? }
+        hashes.push(digest(bin)?)
+        let setup = Setup { bin, me: me.clone(), root: root.clone(), temp: top.clone(), path: std.sys.Env.var("PATH") ?? "" }
+        trials.push(Trial { setup, label: labels[i].clone(), meter: meter.clone(), delay, checks, extra: extra && i == 1, red: red.clone(), review: review.clone() })
+    }
+    emit(j("'binaries':${std.json.encode(hashes)},'lab':'${digest(me)?}','fixture':'${sha256(list([red, review]))}','checks':$checks,'synthetic_ms':$delay,'extra_page':$extra,'pairs':$PAIRS,'seed':71,'minimum_ns':$FLOOR_NS"))?
+    let base = trials[0].clone()
+    let _ = base.sample("startup", 0, "client", "")?
+    for t in trials { let _ = t.watch_pair("first", 0)? }
+    let startup: Vec<i64> = []
+    for n in 1..=PAIRS {
+        let (ns, _) = base.sample("startup", n, "client", "")?
+        startup.push(ns)
+    }
+    emit(j("'summary':'client','wall_ns':${spread(startup)}"))?
+    let control = Trial { label: "repeat", ..base.clone() }
+    let one = batch(base, control, "noise1")?
+    let two = batch(base, control, "noise2")?
+    let change = batch(base, trials[1], "change")?
+    let restored = batch(base, trials[2], "restored")?
+    let trustworthy = true
+    for i in 0..2 {
+        let noise = std.num.max(one[i].0, two[i].0)
+        let quiet = noise < FLOOR_NS && restored[i].0 < FLOOR_NS
+        let slow = change[i].1 > std.num.max(FLOOR_NS, noise)
+        let result = if !quiet { "withheld" } else if slow { "slowdown" } else { "inconclusive" }
+        emit(j("'workload':'${if i == 0 { "initial" } else { "resume" }}','noise_ns':$noise,'result':'$result'"))?
+        if !quiet || slow != extra { trustworthy = false }
+    }
+    trustworthy
+}
