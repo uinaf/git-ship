@@ -19,7 +19,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
-    uses: uinaf/.github/.github/workflows/plan-cli.yml@673c908af2bb38ca2a43758b70be756719116003 # v4.16.0
+    uses: uinaf/.github/.github/workflows/plan-cli.yml@90f378c09abb9dde5c8ac9f770a5dca126112d86 # v4.18.0
 
   # Without a version from "plan" this is a rehearsal: it signs and publishes nothing.
   build:
@@ -205,7 +205,7 @@ jobs:
       actions: read
       contents: write
       attestations: read
-    uses: uinaf/.github/.github/workflows/publish-cli.yml@673c908af2bb38ca2a43758b70be756719116003 # v4.16.0
+    uses: uinaf/.github/.github/workflows/publish-cli.yml@90f378c09abb9dde5c8ac9f770a5dca126112d86 # v4.18.0
     with:
       artifact-id: ${{ needs.checksums.outputs.artifact-id }}
       notes-id: ${{ needs.plan.outputs.notes-id }}
@@ -222,7 +222,7 @@ jobs:
     permissions:
       contents: read
       attestations: read
-    uses: uinaf/.github/.github/workflows/inspect-release.yml@673c908af2bb38ca2a43758b70be756719116003 # v4.16.0
+    uses: uinaf/.github/.github/workflows/inspect-release.yml@90f378c09abb9dde5c8ac9f770a5dca126112d86 # v4.18.0
     with:
       require-bloodletter: true
       tag: v${{ needs.plan.outputs.version }}
