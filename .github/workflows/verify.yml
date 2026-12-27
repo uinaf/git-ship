@@ -98,7 +98,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: uinaf/.github/.github/actions/scan@7f3bd5ca33b959afdf6c540971c2346bc29c22d5 # v4.1.1
+      - uses: uinaf/.github/.github/actions/scan@673c908af2bb38ca2a43758b70be756719116003 # v4.16.0
 
   verify:
     if: ${{ always() }}
