@@ -48,6 +48,9 @@ pub struct How {
     known: Option<Vec<str>> = .None
     events: Vec<str> = []
     patient: bool = true
+    meter: Vec<str> = []
+    startup: bool = false
+    delay: u64 = 0
 }
 
 pub struct Got {
@@ -55,6 +58,9 @@ pub struct Got {
     out: str = ""
     err: str = ""
     ms: u64 = 0
+    ns: u64 = 0
+    launches: u64 = 0
+    process_error: str = ""
     calls: Vec<str> = []
     refused: Vec<str> = []
     listened: Vec<str> = []
@@ -178,20 +184,31 @@ priv fn Show.once(s: Show, f: Forge, steps: Vec<str>, o: How, args: Vec<str>) ->
         cwd = r.path.clone()
         for (key, value) in r.own { let _ = r.git(["config", "-f", "$d/.gitconfig", "--add", key.clone(), value.clone()])? }
     }
-    let command = std.sys.command(s.setup.bin)
+    if o.startup { argv = ["config", "get", "user", "-h", f.host.clone()] }
+    let program = if o.startup { "$d/bin/${f.tool}" } else { s.setup.bin.clone() }
+    let command = std.sys.command(if o.meter.is_empty() { program.clone() } else { "/usr/bin/time" })
+    if !o.meter.is_empty() {
+        if !o.startup { link(s.setup.me, "$d/bin/git")? }
+        let timed = o.meter.clone()
+        timed.push(program)
+        for a in argv { timed.push(a.clone()) }
+        argv = timed
+    }
     command.args = argv
     command.cwd = cwd
     let env: Vec<str> = ["PATH=$d/bin:${if o.path || real { s.setup.path.clone() } else { "" }}", "HOME=$d", "LAB_DIR=$d", "GIT_CONFIG_NOSYSTEM=1"]
+    if o.delay > 0 { env.push("LAB_DELAY_MS=${o.delay}") }
     if s.setup.ca is .Some(ca) { for e in ["GH_HOST=$host", "GH_ENTERPRISE_TOKEN=s3cret-$name", "GITLAB_HOST=$host", "GITLAB_TOKEN=s3cret-$name", "SSL_CERT_FILE=$ca"] { env.push(e.clone()) } }
     for e in o.env { env.push(e.clone()) }
     command.env = .Some(env)
     let got = Got {}
-    watch_over(mut got, command, "$d/hanging", o.signal)?
+    let finished = try watch_over(mut got, command, "$d/hanging", o.signal)
     got.calls = lines_of("$d/calls")
     got.refused = lines_of("$d/refused")
     got.listened = lines_of("$d/listened")
     got.env = lines_of("$d/env")
     let left = lines_of("$d/pids")
+    got.launches = left.len()
     for _i in 0..100 {
         left = [p.clone() for p in left if alive(p)]
         if left.is_empty() { break }
@@ -199,7 +216,12 @@ priv fn Show.once(s: Show, f: Forge, steps: Vec<str>, o: How, args: Vec<str>) ->
     }
     for p in left { let _ = try std.sys.Process.kill(std.num.parse_u64(p) ?? 0, 9) }
     got.orphans = left
-    if o.json && !got.out.trim().is_empty() { got.json = parse(got.out)? }
+    if finished is .Err(e) {
+        if o.meter.is_empty() { fail e.clone() }
+        got.process_error = e.why.clone()
+    }
+    // Measured runs record the exit and requests before decoding the answer.
+    if o.meter.is_empty() && o.json && !got.out.trim().is_empty() { got.json = parse(got.out)? }
     if o.at is .Some(r) { if r.state()? != before { fail wrong("git-ship changed the checkout") } }
     got
 }
@@ -216,10 +238,12 @@ priv fn watch_over(mut got: Got, command: std.sys.Command, hanging: str, signal:
     while end.is_none() || open {
         let now = std.sys.Clock.now()
         if now - start > 90_000 * MS { break }
-        if !sent && (exists(hanging) || now - start > 10_000 * MS) {
-            sent = true
-            start = now
-            let _ = try std.sys.Process.kill(child.pid().to_u64(), signal)
+        if !sent {
+            if exists(hanging) {
+                if (try std.sys.Process.kill(child.pid().to_u64(), signal)).is_err() { break }
+                sent = true
+                start = now
+            } else if now - start > 10_000 * MS { break }
         }
         if open {
             match (try child.read_stdout_within(mut out, 10 * MS)) {
@@ -230,12 +254,14 @@ priv fn watch_over(mut got: Got, command: std.sys.Command, hanging: str, signal:
         let _ = try child.read_stderr_within(mut err, 0)
         if (try child.try_wait()) is .Ok(done) { end = done }
     }
-    got.ms = (std.sys.Clock.now() - start) / MS
+    got.ns = std.sys.Clock.now() - start
+    got.ms = got.ns / MS
     let _ = try child.read_stderr_within(mut err, 0)
     // To abort also stops what git-ship left behind, and hides it.
     if end.is_some() { let _ = try child.wait() } else { child.abort() }
     got.out = std.text.from_utf8_lossy(out.view_of())
     got.err = std.text.from_utf8_lossy(err.view_of())
+    if !sent { fail wrong("interruption setup failed: no hang marker or signal delivery: ${got.err}") }
     match end {
         .Some(.Code(code)) => { got.code = code }
         .Some(_) => fail wrong("git-ship was killed: ${got.err}")
