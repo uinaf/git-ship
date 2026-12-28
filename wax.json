@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "tracks": [
+    {
+      "name": "stable",
+      "prefix": "v",
+      "preset": "conventionalcommits",
+      "patch": [],
+      "preOne": true,
+      "latest": true,
+      "title": "{tag}",
+      "notes": "commits",
+      "manifest": "checksums.txt",
+      "assets": [
+        "git-ship-{version}-macos-arm64.tar.gz",
+        "git-ship-{version}-linux-arm64.tar.gz",
+        "git-ship-{version}-linux-x86_64.tar.gz"
+      ],
+      "package": "",
+      "destination": "tap"
+    }
+  ]
+}
