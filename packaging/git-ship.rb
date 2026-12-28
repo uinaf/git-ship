@@ -33,6 +33,8 @@ class GitShip < Formula
 
   test do
     assert_equal "git-ship #{version}\n", shell_output("#{bin}/git-ship version")
+    ENV.prepend_path "PATH", bin
+    assert_equal "git-ship #{version}\n", shell_output("git ship version")
     assert_path_exists man1/"git-ship.1"
   end
 end
