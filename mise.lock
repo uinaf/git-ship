@@ -3,24 +3,24 @@
 lockfile_version = 5
 
 [[tools."github:anomalyco/blood"]]
-version = "0.0.20"
+version = "0.0.25"
 backend = "github:anomalyco/blood"
-specifiers = ["0.0.20"]
+specifiers = ["0.0.25"]
 
 [tools."github:anomalyco/blood"."platforms.linux-arm64"]
-checksum = "sha256:0a743a752bc9577bb88f3b4a73ca159025f5397d893754c868adaec1799b280c"
-url = "https://github.com/anomalyco/blood/releases/download/v0.0.20/blood-0.0.20-linux-arm64.tar.gz"
-url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/928981844"
+checksum = "sha256:68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249"
+url = "https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/950785635"
 provenance = "github-attestations"
 
 [tools."github:anomalyco/blood"."platforms.linux-x64"]
-checksum = "sha256:84c56ebaf9043debfb346ecb1e1463bfe58f95ad533884f2b26b890d7d7d91c7"
-url = "https://github.com/anomalyco/blood/releases/download/v0.0.20/blood-0.0.20-linux-x86_64.tar.gz"
-url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/928981851"
+checksum = "sha256:0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84"
+url = "https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz"
+url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/950785636"
 provenance = "github-attestations"
 
 [tools."github:anomalyco/blood"."platforms.macos-arm64"]
-checksum = "sha256:37dc883a2d77a5331526331da3afc10ed796ebaae739c5d676e05614f3cd4d92"
-url = "https://github.com/anomalyco/blood/releases/download/v0.0.20/blood-0.0.20-macos-arm64.tar.gz"
-url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/928981849"
+checksum = "sha256:d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566"
+url = "https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-macos-arm64.tar.gz"
+url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/950785634"
 provenance = "github-attestations"
