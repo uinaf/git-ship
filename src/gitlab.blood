@@ -35,7 +35,6 @@ struct GlMerge {
     target_project_id: Option<u64>
     merge_when_pipeline_succeeds: Option<bool>
     has_conflicts: Option<bool>
-    reviewers: Vec<GlUser> = []
 }
 
 @derive(std.Json)
@@ -320,13 +319,13 @@ priv fn add_merge_state(status: str, mr: GlMerge, at: GlProgress, mut snap: Snap
     }
 }
 
-priv fn add_reviewers(base: str, asked: bool, mut snap: Snapshot) needs { Client } fails { ReadError } {
+priv fn add_reviewers(base: str, mut snap: Snapshot) needs { Client } fails { ReadError } {
     let link: Option<str> = .Some(snap.url.clone())
     let reviewers = match (try client_list<GlReviewer>("$base/reviewers")) {
         .Ok(all) => all.clone()
         .Err(.Denied(_)) => {
             let hidden = reason(.ReviewsHidden, "the forge did not show who still has to review", link)
-            if asked { snap.blockers.push(hidden) } else { snap.notes.push(hidden) }
+            snap.notes.push(hidden)
             []
         }
         .Err(e) => fail e
@@ -336,7 +335,7 @@ priv fn add_reviewers(base: str, asked: bool, mut snap: Snapshot) needs { Client
             "review_failed" => { snap.notes.push(reason(.ReviewFailed, r.user.username, link)) }
             "requested_changes" => { snap.blockers.push(reason(.ChangesRequested, r.user.username, link)) }
             "unreviewed" | "review_started" => {
-                if is_bot(r.user)? { add_bot(mut snap, r.user.username) } else { snap.blockers.push(reason(.ReviewRequested, r.user.username, link)) }
+                if is_bot(r.user)? { add_bot(mut snap, r.user.username) } else { snap.notes.push(reason(.ReviewRequested, r.user.username, link)) }
             }
             _ => {}
         }
@@ -404,7 +403,7 @@ pub fn gitlab_merge(t: Target, number: u64, mut people: GlPeople, rules: Vec<Bot
 
     let status: str = mr.detailed_merge_status.clone() ?? "unknown"
     let at = add_pipeline(mr, project, base, status, mut snap)?
-    add_reviewers(base, !mr.reviewers.is_empty(), mut snap)?
+    add_reviewers(base, mut snap)?
     add_merge_state(status, mr, at, mut snap)
     if people.hidden { snap.blockers.push(reason(.MembersHidden, "the forge did not show whose feedback to trust", link)) }
 

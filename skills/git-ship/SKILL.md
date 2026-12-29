@@ -29,8 +29,9 @@ opens anything.
 
 - A route says what the forge allows. The user and the repository's guide decide
   whether to take it.
-- `next` lists commands for the route. It stops at a watched request: ask before
-  you queue or merge. It is empty when the account can't push. `change` is the open request, if there is one.
+- `next` stops at a watched request. Queue or merge only with authorization.
+  Honor existing permission within its scope. `next` is empty when the account
+  can't push. `change` is the open request, if there is one.
 - For a direct route, push `head.sha` itself, without force. If the base moved,
   the forge rejects it. Plan again.
 - `checks` says `reuse`, `wait`, `run` or `fix` for each check. Only a recent pass
@@ -123,13 +124,13 @@ You can act on these:
 | `queue_removed` | The merge queue dropped the change. The detail says why. |
 | `draft` | Mark it ready when the user wants that. |
 | `optional_check_failed`, `optional_check_pending` | Doesn't hold the change. Have a look. |
+| `review_requested` | Someone was asked to review. This alone adds no wait. |
 
 A person has to act on these. Tell the user, then resume:
 
 | Code | Meaning |
 |---|---|
-| `review_required`, `review_requested` | A review is missing. |
-| `approval_outdated` | The approval names an older head. |
+| `review_required` | The forge still requires approval. |
 | `workflow_approval`, `manual_action` | Someone must approve or start a workflow, job or deployment. |
 | `rules_unmet`, `merge_blocked` | The forge blocks the merge for another reason. |
 | `merge_state_unknown` | The forge never said whether it can merge. Opening its page can settle it. |

@@ -230,9 +230,9 @@ priv fn gh_faults(mut s: Show) needs { World } fails { Wrong } {
         s.gh([busy()], args: slow, events: [OPENED], signal: INT)?.expect(130, "interrupted", "*", "'head': '$A'")?
     }
     if s.fakes("silence_counts_only_while_the_stream_is_open") {
-        let person = gh(pull(A, [run()], "'reviewRequests': {'nodes': [{'requestedReviewer': ${who("rev")}}]}"))
+        let person = gh(pull(A, [run()], "'reviewDecision': 'REVIEW_REQUIRED', 'reviewRequests': {'nodes': [{'requestedReviewer': ${who("rev")}}]}"))
         let told = s.gh([person.clone()])?
-        told.expect(1, "attention", "review_requested")?
+        told.expect(1, "attention", "review_required review_requested")?
         let lost = "[0,2,\"Event stream closed, reconnecting.\\n\"]"
         let since = told.cursor()
         let (polls, half, tenth, cut) = all {

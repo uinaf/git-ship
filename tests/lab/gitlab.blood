@@ -172,8 +172,9 @@ priv fn family(child: str) -> str { gl(routes: "'$DOWN': [${bridge("child", chil
 priv fn reviewer(login: str, state: str, id: str = "") -> str { j("'state': '$state', 'user': {${if id.is_empty() { "" } else { "'id': $id, " }}'username': '$login'}") }
 
 priv fn gl_people(mut s: Show) needs { World } fails { Wrong } {
-    if s.takes("gl_hidden_reviewers_hold_ready") {
-        s.gl([gl(more: "'reviewers': [{'username': 'dev'}]", routes: "'$MR/reviewers': $GL_ABSENT")])?.expect(1, "attention", "reviews_hidden")?
+    if s.takes("gl_hidden_reviewers_follow_merge_status") {
+        s.gl([gl(more: "'reviewers': [{'username': 'dev'}]", routes: "'$MR/reviewers': $GL_ABSENT")])?.expect(0, "ready", "reviews_hidden")?
+        s.gl([gl(status: "not_approved", more: "'reviewers': [{'username': 'dev'}]", routes: "'$MR/reviewers': $GL_ABSENT")])?.expect(1, "attention", "review_required reviews_hidden")?
         s.gl([gl(more: "'reviewers': []", routes: "'$MR/reviewers': $GL_ABSENT")])?.expect(0, "ready", "reviews_hidden")?
         s.gl([gl(routes: "'$MR/reviewers': $GL_ABSENT")])?.expect(0, "ready", "reviews_hidden")?
     }
@@ -184,7 +185,10 @@ priv fn gl_people(mut s: Show) needs { World } fails { Wrong } {
     }
     if s.takes("gl_reviews_and_feedback") {
         s.gl([gl(reviewers: [reviewer("dev", "requested_changes")])])?.expect(1, "attention", "changes_requested")?
-        s.gl([gl(reviewers: [reviewer("dev", "unreviewed")])])?.expect(1, "attention", "review_requested")?
+        for state in ["unreviewed", "review_started"] {
+            s.gl([gl(reviewers: [reviewer("dev", state)])])?.expect(0, "ready", "review_requested")?
+            s.gl([gl(status: "not_approved", reviewers: [reviewer("dev", state)])])?.expect(1, "attention", "review_required review_requested")?
+        }
         s.gl([gl(reviewers: [reviewer("project_9_bot_ab12", "unreviewed", "3")])])?.expect(0, "ready", "bot_reviewing")?
         let r = s.gl([gl(talks: [talk(1, "dev", "$OPEN_THREAD, 'position': {'new_path': 'a.c', 'new_line': 9}")])])?
         r.expect(1, "attention", "unresolved_thread")?
@@ -227,8 +231,8 @@ priv fn gl_people(mut s: Show) needs { World } fails { Wrong } {
         s.gl([gl(talks: [talk(1, "GitLabDuo", OPEN_THREAD)])])?.expect(1, "attention", "unresolved_thread")?
     }
     if s.takes("gl_a_name_does_not_make_a_bot") {
-        s.gl([gl(reviewers: [reviewer("human-bot", "unreviewed", "4")])])?.expect(1, "attention", "review_requested")?
-        s.gl([gl(reviewers: [j("'state': 'unreviewed', 'user': {'username': 'review-bot', 'bot': false}")])])?.expect(1, "attention", "review_requested")?
+        s.gl([gl(reviewers: [reviewer("human-bot", "unreviewed", "4")])])?.expect(0, "ready", "review_requested")?
+        s.gl([gl(reviewers: [j("'state': 'unreviewed', 'user': {'username': 'review-bot', 'bot': false}")])])?.expect(0, "ready", "review_requested")?
         s.gl([gl(routes: "'$MR/award_emoji': [{'name': 'eyes', 'user': {'id': 4, 'username': 'human-bot'}, 'created_at': '$T0'}]")])?.expect(0, "ready", "")?
     }
     if s.takes("gl_hidden_members") {

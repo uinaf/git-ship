@@ -7,7 +7,11 @@ priv fn mutants() -> Vec<Mutant> {
     [
         Mutant { name: "ignore the check's SHA on GitLab", file: "gitlab.blood", old: "ours = made.parent_ids.contains(head)", new: "ours = true", want: "gl_later_commit_is_not_a_merged_result" }
         Mutant { name: "take any later commit for a merged result", file: "gitlab.blood", old: "if !ours && (place == \"$${merged}merge\" || place == \"$${merged}train\") {", new: "if !ours {", want: "gl_later_commit_is_not_a_merged_result" }
-        Mutant { name: "pass hidden reviewers", file: "gitlab.blood", old: "if asked { snap.blockers.push(hidden) }", new: "if asked { snap.notes.push(hidden) }", want: "gl_hidden_reviewers_hold_ready" }
+        Mutant { name: "block a mergeable request on hidden reviewers", file: "gitlab.blood", old: "snap.notes.push(hidden)", new: "snap.blockers.push(hidden)", want: "gl_hidden_reviewers_follow_merge_status" }
+        Mutant { name: "ignore a required GitLab approval", file: "gitlab.blood", old: "\"not_approved\" => { snap.blockers.push", new: "\"not_approved\" => { snap.notes.push", want: "gl_reviews_and_feedback" }
+        Mutant { name: "hold for an optional team", file: "github.blood", old: "snap.notes.push(reason(.ReviewRequested", new: "snap.blockers.push(reason(.ReviewRequested", want: "gh_approval_follows_the_forge" }
+        Mutant { name: "wake for a clean report", file: "github.blood", old: "if !quiet { add_posts", new: "if true { add_posts", want: "gh_clean_summary" }
+        Mutant { name: "silence a person quoting a report", file: "github.blood", old: "a.kind == \"Bot\" && a.login", new: "a.login", want: "gh_clean_summary" }
         Mutant { name: "hide a skipped child", file: "gitlab.blood", old: "if child.status == \"skipped\" { notes.push(reason(.PipelineSkipped, \"pipeline $${child.id}\", b.web_url)) }", new: "if child.status == \"skipped\" {}", want: "gl_skipped_child_is_told" }
         Mutant { name: "lose late comments", file: "cursor.blood", old: "900_000_000_000", new: "60_000_000_000", want: "late_comments_are_not_lost" }
         Mutant { name: "lose the place while a push is on its way", file: "watch.blood", old: "            s.last.cursor = .Some(encode_cursor(s.q.target, Memory { head: want, awaited: true, told, ..m.clone() }))", new: "", want: "waiting_for_a_push_keeps_a_cursor" }

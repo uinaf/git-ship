@@ -18,11 +18,11 @@ priv fn mentions(body: str, texts: Vec<str>) -> bool {
 pub fn apply_bot_rules(mut snap: Snapshot, notes: Vec<BotNote>, rules: Vec<BotRule>, head_at: i64) {
     for rule in rules {
         let people: Vec<Reason> = []
-        for b in snap.blockers {
+        for b in snap.notes {
             let named = (b.detail.clone() ?? "").ascii_lower_str() == rule.login
             if b.code == .ReviewRequested && named { add_bot(mut snap, rule.login) } else { people.push(b.clone()) }
         }
-        snap.blockers = people
+        snap.notes = people
         let working: Option<i64> = .None
         let newest: i64 = 0
         let trusted = false

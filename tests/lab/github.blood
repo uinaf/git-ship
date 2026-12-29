@@ -338,9 +338,13 @@ priv fn gh_people(mut s: Show) needs { World } fails { Wrong } {
         s.gh([gh(pull(A, [run()], "'mergeStateStatus': 'UNKNOWN'"))], args: ["--timeout", "400ms"])?.expect(3, "timeout", "merge_state_computing")?
         s.gh([gh(pull(A, [run()], "'mergeStateStatus': 'UNKNOWN', 'isDraft': true"))], args: ["--merge-wait", "200ms"])?.expect(1, "attention", "merge_state_unknown draft")?
     }
-    if s.takes("gh_approval_must_name_the_head") {
-        for (sha, code, end, codes) in [(B, 1u8, "attention", "approval_outdated"), (A, 0u8, "ready", "")] {
-            s.gh([gh(pull(A, [run()], "'reviewDecision': 'APPROVED', 'latestOpinionatedReviews': ${nodes([post("r", more: "'state': 'APPROVED', 'commit': {'oid': '$sha'}")])}"))])?.expect(code, end, codes)?
+    if s.takes("gh_approval_follows_the_forge") {
+        let team = "'reviewRequests': {'nodes': [{'requestedReviewer': {'__typename': 'Team', 'slug': 'core'}}]}"
+        for sha in [B, A] {
+            let vote = "'latestOpinionatedReviews': ${nodes([post("r", more: "'state': 'APPROVED', 'commit': {'oid': '$sha'}")])}"
+            s.gh([gh(pull(A, [run()], "'reviewDecision': 'APPROVED', $vote, $team"))])?.expect(0, "ready", "review_requested")?
+            s.gh([gh(pull(A, [run()], "'reviewDecision': 'REVIEW_REQUIRED', $vote, $team"))])?.expect(1, "attention", "review_required review_requested")?
+            s.gh([gh(pull(A, [run(conclusion: "FAILURE")], "'reviewDecision': 'APPROVED', $vote"))])?.expect(1, "attention", "check_failed")?
         }
     }
     if s.takes("gh_who_can_push_is_trusted") {
@@ -350,7 +354,9 @@ priv fn gh_people(mut s: Show) needs { World } fails { Wrong } {
             let said = comments([post("c1", login: "hidden-member", assoc: "CONTRIBUTOR")])
             s.gh([busy(), gh(pull(A, [run()], "'reviews': ${nodes([review])}, $said"))])?.expect(if push { 1 } else { 0 }, if push { "attention" } else { "ready" }, if push { "feedback feedback" } else { "" })?
             let approval = post("r2", login: "hidden-member", assoc: "CONTRIBUTOR", more: "'state': 'APPROVED', 'commit': {'oid': '$A'}, $hidden")
-            s.gh([gh(pull(A, [run()], "'reviewDecision': 'APPROVED', 'latestOpinionatedReviews': ${nodes([approval])}"))])?.expect(if push { 0 } else { 1 }, if push { "ready" } else { "attention" }, if push { "" } else { "approval_outdated" })?
+            s.gh([gh(pull(A, [run()], "'reviewDecision': 'APPROVED', 'latestOpinionatedReviews': ${nodes([approval])}"))])?.expect(0, "ready", "")?
+            let objection = post("r3", login: "hidden-member", assoc: "CONTRIBUTOR", more: "'state': 'CHANGES_REQUESTED', $hidden")
+            s.gh([gh(pull(A, [run()], "'latestOpinionatedReviews': ${nodes([objection])}"))])?.expect(if push { 1 } else { 0 }, if push { "attention" } else { "ready" }, if push { "changes_requested" } else { "" })?
         }
     }
     if s.takes("gh_feedback_wakes_and_is_delivered_once") {
@@ -395,7 +401,35 @@ priv fn gh_people(mut s: Show) needs { World } fails { Wrong } {
         check(r.ms >= 250, "it did not wait for the bot")?
         s.gh([gh(pull(A, [run()], asked)), gh(pull(A, [run()], comments([post("b", login: "reviewer", assoc: "NONE", kind: "Bot")])))])?.expect(1, "attention", "feedback")?
     }
-    if s.takes("gh_hidden_reviewer") { s.gh([gh(pull(A, [run()], "'reviewRequests': {'nodes': [{'requestedReviewer': null}]}"))])?.expect(1, "attention", "review_requested")? }
+    if s.takes("gh_hidden_reviewer") {
+        let hidden = "'reviewRequests': {'nodes': [{'requestedReviewer': null}]}"
+        s.gh([gh(pull(A, [run()], hidden))])?.expect(0, "ready", "review_requested")?
+        s.gh([gh(pull(A, [run()], "$hidden, 'mergeStateStatus': 'BLOCKED'"))])?.expect(1, "attention", "rules_unmet review_requested")?
+    }
+    if s.takes("gh_clean_summary") {
+        let clean = "<!-- greptile_summary -->\n\n<h2>Confidence Score: 5/5 <sup>lite</sup></h2>\n\n**[Medium impact]** This PR is safe to merge.\n\n<h3>Summary</h3>\n\nShorter labels.\n\n- Updated the wording.\n\n<!-- greptile_confidence_score:5 -->\n\n<sub>Reviews (1) · Last reviewed commit: abc</sub>"
+        let summary = post("g", login: "greptile-apps", kind: "Bot", more: "'body': ${quoted(clean)}")
+        let quiet = s.gh([busy(), gh(pull(A, [run()], comments([summary.clone()])))])?
+        quiet.expect(0, "ready", "")?
+        let finding = clean.replace("safe to merge.", "safe to merge. Fix the leak first.")
+        let edited = with(summary, "'body': ${quoted(finding)}")
+        s.gh([gh(pull(A, [run()], comments([edited.clone()])))], args: ["--since", quiet.cursor()])?.expect(1, "attention", "feedback")?
+        let later = post("h", at: "2026-01-02T04:00:00Z")
+        let old = s.gh([gh(pull(A, [run()], comments([edited.clone(), later.clone()])))])?
+        let revised = with(edited, "'lastEditedAt': '2026-01-02T04:01:00Z'")
+        let again = gh(pull(A, [run()], comments([revised, later])))
+        let woke = s.gh([again.clone()], args: ["--since", old.cursor()])?
+        woke.expect(1, "attention", "feedback")?
+        s.gh([again], args: ["--since", woke.cursor()])?.expect(0, "ready", "")?
+        for change in [clean.replace("score:5", "score:4"), clean.replace("<h3>Summary", "<h3>Findings"), "$clean\nFix the leak."] {
+            s.gh([busy(), gh(pull(A, [run()], comments([with(summary, "'body': ${quoted(change)}")])))])?.expect(1, "attention", "feedback")?
+        }
+        let person = post("p", login: "greptile-apps", more: "'body': ${quoted(clean)}")
+        s.gh([busy(), gh(pull(A, [run()], comments([person])))])?.expect(1, "attention", "feedback")?
+        let thread = "'reviewThreads': ${page([j("'isResolved': false, 'comments': ${nodes([post("t")])}")])}"
+        s.gh([busy(), gh(pull(A, [run()], "${comments([summary.clone()])}, $thread"))])?.expect(1, "attention", "feedback unresolved_thread")?
+        s.gh([busy(), gh(pull(A, [run()], "'reviews': ${nodes([with(summary, "'state': 'COMMENTED'")])}"))])?.expect(1, "attention", "feedback")?
+    }
     if s.takes("gh_eyes_mean_a_bot_is_working") {
         let r = s.gh([gh(pull(A, [run()], "", "'committedDate': '$T0'"), "", eyes("reviewer[bot]", "Bot"))])?
         r.expect(0, "ready", "")?
@@ -432,7 +466,7 @@ priv fn gh_people(mut s: Show) needs { World } fails { Wrong } {
         got.expect(0, "ready", "bot_reviewing")?
         check(got.ms >= 250 && !got.out.contains("in progress"), got.out)?
         let asked = "'reviewRequests': {'nodes': [{'requestedReviewer': ${who("Review-Bot")}}]}"
-        s.gh([gh(pull(A, [run()], asked))])?.expect(1, "attention", "review_requested")?
+        s.gh([gh(pull(A, [run()], asked))])?.expect(0, "ready", "review_requested")?
         s.gh([gh(pull(A, [run()], asked))], at: r.here())?.expect(0, "ready", "bot_reviewing")?
         s.gh([gh(pull(A, [run()], "$asked, 'mergeStateStatus': 'BLOCKED'"))], at: r.here())?.expect(1, "attention", "rules_unmet bot_reviewing")?
         let person = post("b1", login: "review-bot", assoc: "NONE", more: "'body': 'No issues found'")

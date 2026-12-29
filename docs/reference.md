@@ -62,6 +62,10 @@ git config --global --add ship.bot.review-bot.ignore 'No issues found'
 The bot's comments and reviews that contain the text don't wake `watch`. Inline
 review comments always do. Case doesn't matter.
 
+On GitHub, `watch` also recognizes Greptile's 5/5 summary with the standalone
+verdict “This PR is safe to merge.” It skips that top-level report. A qualified
+verdict, a separate review or a thread still gets through.
+
 ### Stricter plans
 
 ```sh
@@ -76,13 +80,13 @@ blocks the merge, and the checks stayed unchanged for a minute.
 
 - A check counts only for the current head and, where the rule names one, the
   right app. A required check that never starts stays pending.
-- An unresolved thread or a requested review holds `ready`, even if the
-  repository doesn't require it.
-- On GitHub, a required review needs an approval that names the current head, even
-  if GitHub still accepts an older one.
+- Requested changes, unresolved threads and missing required approvals hold
+  `ready`. `review_requested` lists pending invitations for information.
+  GitHub decides whether earlier approvals still count after a push.
 - If the forge hides the rules, you get `requirements_unknown`. GitHub's free plan
   has no rules for private repositories, so none count there.
-- On GitLab, if a review was requested but its state is hidden, `ready` waits.
+- If GitLab hides reviewer details, `reviews_hidden` flags the gap. The merge
+  status still determines whether an approval is missing.
 - If GitLab made no pipeline for a new head, `ready` says `pipeline_outdated`. A
   skipped pipeline is never a pass.
 - A change in a merge queue, or set to merge by itself, keeps `watch` waiting. If
@@ -165,8 +169,6 @@ Without them it only polls, and says nothing about it.
 
 - `status` reads once, so its `ready` doesn't show that the checks stayed
   unchanged.
-- If a rule needs several approvals, one for the current head is enough for
-  git-ship. GitHub decides about the others.
 - `uncommitted_changes` doesn't cover untracked files or submodules.
 - On GitHub it reads the first 100 requested reviewers and review decisions.
 - A follow-up named in `keep` is a reminder in the plan. `watch` doesn't wait for it.
