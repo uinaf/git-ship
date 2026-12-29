@@ -114,6 +114,7 @@ priv fn mutants() -> Vec<Mutant> {
         Mutant { name: "trust the stream before it is read", file: "listen.blood", old: "if attached || !out.is_empty() { return .News }", new: "if !out.is_empty() { return .News }", want: "events_end_a_pause" }
         Mutant { name: "trust silence after the stream broke", file: "listen.blood", old: "            ear.open = false\n            attached = false\n", new: "", want: "silence_counts_only_while_the_stream_is_open" }
         Mutant { name: "poll as often with events", file: "watch.blood", old: "if ear.open { calm(s) } else { time }", new: "time", want: "silence_counts_only_while_the_stream_is_open" }
+        Mutant { name: "poll faster on advisory notes", file: "watch.blood", old: "    s.pending_notes = snap.notes.clone()", new: "    for n in snap.notes { s.last.reasons.push(n.clone()) }", want: "silence_counts_only_while_the_stream_is_open" }
         Mutant { name: "trust silence without a stream", file: "watch.blood", old: "if ear.open { calm(s) } else { time }", new: "calm(s)", want: "silence_counts_only_while_the_stream_is_open" }
         Mutant { name: "stop when GitLab hides the jobs", file: "gitlab.blood", old: "                    snap.notes.push(hidden_jobs(p.id, p.web_url))\n", new: "                    fail .Denied(why.clone())\n", want: "gl_hidden_jobs_are_a_note" }
         Mutant { name: "hide that GitLab hides the jobs", file: "gitlab.blood", old: "                    snap.notes.push(hidden_jobs(p.id, p.web_url))\n", new: "", want: "gl_hidden_jobs_are_a_note" }
