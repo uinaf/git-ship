@@ -338,6 +338,15 @@ priv fn gh_people(mut s: Show) needs { World } fails { Wrong } {
         s.gh([gh(pull(A, [run()], "'mergeStateStatus': 'UNKNOWN'"))], args: ["--timeout", "400ms"])?.expect(3, "timeout", "merge_state_computing")?
         s.gh([gh(pull(A, [run()], "'mergeStateStatus': 'UNKNOWN', 'isDraft': true"))], args: ["--merge-wait", "200ms"])?.expect(1, "attention", "merge_state_unknown draft")?
     }
+    if s.takes("gh_pending_review_is_information") {
+        let asked = "'reviewRequests': {'nodes': [{'requestedReviewer': ${who("rev")}}]}"
+        s.gh([busy(asked)], cmd: ONCE, fast: false)?.expect(3, "pending", "check_pending review_requested")?
+        s.gh([busy(asked)], args: ["--timeout", "500ms"])?.expect(3, "timeout", "check_pending review_requested")?
+        let done = gh(pull(A, [run()], asked))
+        s.gh([done.clone()], patient: false, args: ["--timeout", "2s", "--settle", "10s"])?.expect(3, "timeout", "settling review_requested")?
+        s.gh([busy(asked), done])?.expect(0, "ready", "review_requested")?
+        s.gh([busy(asked), gh(pull(A, [run()]))])?.expect(0, "ready", "")?
+    }
     if s.takes("gh_approval_follows_the_forge") {
         let team = "'reviewRequests': {'nodes': [{'requestedReviewer': {'__typename': 'Team', 'slug': 'core'}}]}"
         for sha in [B, A] {

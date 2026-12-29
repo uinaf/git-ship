@@ -106,7 +106,9 @@ blocks the merge, and the checks stayed unchanged for a minute.
 - Comments from everyone else are listed by link under `unread`. Your own are
   listed as `own_feedback`. Add `--own` to wake for them.
 - A comment that shows up to 15 minutes late still counts as new.
-- An approval without a comment and an edited comment don't wake it.
+- Silent approvals and ordinary comment edits stay quiet. Greptile edits its
+  top-level report in place, so a later edit with findings wakes `watch` even
+  when you resume from a cursor.
 - An outage doesn't end a watch that has read the change once. It keeps trying
   until the timeout.
 

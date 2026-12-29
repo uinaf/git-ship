@@ -284,6 +284,12 @@ priv fn settle(mut s: Watch, snap: Snapshot, seen: str, quiet: str, blockers: Ve
     true
 }
 
+/// A pending report can become the final status or timeout. Keep notes out of blocker fingerprints.
+priv fn pending(mut s: Watch, snap: Snapshot, pause: u64) -> Next {
+    for n in snap.notes { s.last.reasons.push(n.clone()) }
+    if s.q.once { .Done } else { .Pause(pause) }
+}
+
 priv fn after_read(mut s: Watch, snap: Snapshot, now: u64, pause: u64) -> Next needs { std.sys.Stdio } fails { Stopped } {
     s.failures = 0
     s.trouble = .None
@@ -349,7 +355,7 @@ priv fn after_read(mut s: Watch, snap: Snapshot, now: u64, pause: u64) -> Next n
             if again {
                 s.last.outcome = .Pending
                 s.last.reasons = reasons.clone()
-                return .Pause(soon)
+                return pending(mut s, snap, soon)
             }
             if computing.is_empty() { forget_solved(mut s, mut next, reasons) }
             if !knows_already(mut s, reasons) {
@@ -390,7 +396,7 @@ priv fn after_read(mut s: Watch, snap: Snapshot, now: u64, pause: u64) -> Next n
             if settle(mut s, snap, seen, quiet, blockers, notes, bots, empty, now) { return .Done }
         }
     }
-    if s.q.once { .Done } else { .Pause(pause) }
+    pending(mut s, snap, pause)
 }
 
 priv fn interrupted(wake: u64, w: std.sys.SignalWatcher) -> bool needs { std.sys.Clock, std.sys.Signals } fails { Stopped } {
@@ -427,7 +433,7 @@ pub fn wait(q: Request, started: u64, caller: Option<Caller>, w: std.sys.SignalW
 priv fn calm(s: Watch) -> u64 {
     if s.fresh { return s.q.interval }
     if s.known { return s.q.interval * (if s.running { 2 } else { 10 }) }
-    for r in s.last.reasons { if r.code != .CheckPending && r.code != .CheckMissing { return s.q.interval } }
+    for r in s.last.reasons { if r.code != .CheckPending && r.code != .CheckMissing && r.code != .ReviewRequested { return s.q.interval } }
     s.q.interval * 2
 }
 
