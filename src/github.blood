@@ -358,7 +358,9 @@ priv fn is_silent(body: Option<str>) -> bool {
 priv fn clean_summary(body: str) -> bool {
     let parts = body.trim().split("\n\n")
     if parts.len() != 8 || parts[0] != "<!-- greptile_summary -->" { return false }
-    if !parts[1].starts_with("<h2>Confidence Score: 5/5 ") || !parts[1].ends_with("</h2>") { return false }
+    let heading = parts[1]
+    if !heading.ends_with("</h2>") || heading.contains("\n") { return false }
+    if !heading.starts_with("<h2>Confidence Score: 5/5 <sup>") && !heading.starts_with("<h2>Confidence Score: 5/5<a href=") { return false }
     match parts[2] {
         "**[Low impact]** This PR is safe to merge." | "**[Medium impact]** This PR is safe to merge." | "**[High impact]** This PR is safe to merge." => {}
         _ => return false
