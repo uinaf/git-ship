@@ -19,7 +19,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
-    uses: uinaf/.github/.github/workflows/plan-track.yml@298e43ad0ae5538a837fde2d30486e6906e8fb0d # v4.30.0
+    uses: uinaf/.github/.github/workflows/plan-track.yml@1dd2a738888088e40297ac693c8a6657a448e6e0 # v6.0.0
 
   # Without a version from "plan" this is a rehearsal: it signs and publishes nothing.
   build:
@@ -205,7 +205,7 @@ jobs:
       actions: read
       contents: write
       attestations: read
-    uses: uinaf/.github/.github/workflows/publish-track.yml@298e43ad0ae5538a837fde2d30486e6906e8fb0d # v4.30.0
+    uses: uinaf/.github/.github/workflows/publish-track.yml@1dd2a738888088e40297ac693c8a6657a448e6e0 # v6.0.0
     with:
       artifact-id: ${{ needs.checksums.outputs.artifact-id }}
       notes-id: ${{ needs.plan.outputs.notes-id }}
@@ -230,11 +230,10 @@ jobs:
   formula:
     needs: [plan, inspect]
     permissions:
+      id-token: write
       contents: read
       attestations: read
-    uses: uinaf/.github/.github/workflows/update-formula.yml@298e43ad0ae5538a837fde2d30486e6906e8fb0d # v4.30.0
-    secrets:
-      UINAF_CI_APP_PRIVATE_KEY: ${{ secrets.UINAF_CI_APP_PRIVATE_KEY }}
+    uses: uinaf/.github/.github/workflows/update-formula.yml@1dd2a738888088e40297ac693c8a6657a448e6e0 # v6.0.0
     with:
       version: ${{ needs.plan.outputs.version }}
       notes-id: ${{ needs.plan.outputs.notes-id }}
