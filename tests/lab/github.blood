@@ -422,6 +422,9 @@ priv fn gh_people(mut s: Show) needs { World } fails { Wrong } {
         quiet.expect(0, "ready", "")?
         let compact = clean.replace(" <sup>lite</sup>", "<a href=/report>Review</a>")
         s.gh([busy(), gh(pull(A, [run()], comments([with(summary, "'body': ${quoted(compact)}")])))])?.expect(0, "ready", "")?
+        let first = clean.replace("**[Medium impact]**", "<!-- greptile-impact-verdict -->")
+        let early = gh(pull(A, [run(conclusion: "")], comments([with(summary, "'body': ${quoted(first)}")])))
+        s.gh([busy(), early, gh(pull(A, [run()], comments([summary.clone()])))])?.expect(0, "ready", "")?
         let finding = clean.replace("safe to merge.", "safe to merge. Fix the leak first.")
         let edited = with(summary, "'body': ${quoted(finding)}")
         s.gh([gh(pull(A, [run()], comments([edited.clone()])))], args: ["--since", quiet.cursor()])?.expect(1, "attention", "feedback")?
@@ -432,7 +435,7 @@ priv fn gh_people(mut s: Show) needs { World } fails { Wrong } {
         let woke = s.gh([again.clone()], args: ["--since", old.cursor()])?
         woke.expect(1, "attention", "feedback")?
         s.gh([again], args: ["--since", woke.cursor()])?.expect(0, "ready", "")?
-        for change in [clean.replace("score:5", "score:4"), clean.replace("5/5", "5/50"), clean.replace("<h3>Summary", "<h3>Findings"), "$clean\nFix the leak."] {
+        for change in [first.replace("safe to merge.", "safe to merge. Fix the leak first."), clean.replace("score:5", "score:4"), clean.replace("5/5", "5/50"), clean.replace("<h3>Summary", "<h3>Findings"), "$clean\nFix the leak."] {
             s.gh([busy(), gh(pull(A, [run()], comments([with(summary, "'body': ${quoted(change)}")])))])?.expect(1, "attention", "feedback")?
         }
         let person = post("p", login: "greptile-apps", more: "'body': ${quoted(clean)}")

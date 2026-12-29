@@ -362,6 +362,7 @@ priv fn clean_summary(body: str) -> bool {
     if !heading.ends_with("</h2>") || heading.contains("\n") { return false }
     if !heading.starts_with("<h2>Confidence Score: 5/5 <sup>") && !heading.starts_with("<h2>Confidence Score: 5/5<a href=") { return false }
     match parts[2] {
+        "<!-- greptile-impact-verdict --> This PR is safe to merge." => {}
         "**[Low impact]** This PR is safe to merge." | "**[Medium impact]** This PR is safe to merge." | "**[High impact]** This PR is safe to merge." => {}
         _ => return false
     }
