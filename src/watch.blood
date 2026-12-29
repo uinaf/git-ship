@@ -65,6 +65,8 @@ struct Watch {
     earlier: u64 = 0
     /// Feedback that arrived just before the merge.
     news: Vec<Reason> = []
+    /// Display these if the watch ends here. They do not affect the next poll.
+    pending_notes: Vec<Reason> = []
     /// Why the newest read failed.
     trouble: Option<Reason> = .None
     /// After one good read, an outage is something to wait out.
@@ -284,10 +286,17 @@ priv fn settle(mut s: Watch, snap: Snapshot, seen: str, quiet: str, blockers: Ve
     true
 }
 
+/// A pending report can become the final status or timeout. Keep notes out of blocker fingerprints.
+priv fn pending(mut s: Watch, snap: Snapshot, pause: u64) -> Next {
+    s.pending_notes = snap.notes.clone()
+    if s.q.once { .Done } else { .Pause(pause) }
+}
+
 priv fn after_read(mut s: Watch, snap: Snapshot, now: u64, pause: u64) -> Next needs { std.sys.Stdio } fails { Stopped } {
     s.failures = 0
     s.trouble = .None
     s.started_well = true
+    s.pending_notes = []
     s.known = false
     s.running = false
     let stuck: u64 = s.stuck ?? now
@@ -349,7 +358,7 @@ priv fn after_read(mut s: Watch, snap: Snapshot, now: u64, pause: u64) -> Next n
             if again {
                 s.last.outcome = .Pending
                 s.last.reasons = reasons.clone()
-                return .Pause(soon)
+                return pending(mut s, snap, soon)
             }
             if computing.is_empty() { forget_solved(mut s, mut next, reasons) }
             if !knows_already(mut s, reasons) {
@@ -390,7 +399,7 @@ priv fn after_read(mut s: Watch, snap: Snapshot, now: u64, pause: u64) -> Next n
             if settle(mut s, snap, seen, quiet, blockers, notes, bots, empty, now) { return .Done }
         }
     }
-    if s.q.once { .Done } else { .Pause(pause) }
+    pending(mut s, snap, pause)
 }
 
 priv fn interrupted(wake: u64, w: std.sys.SignalWatcher) -> bool needs { std.sys.Clock, std.sys.Signals } fails { Stopped } {
@@ -418,6 +427,7 @@ pub fn wait(q: Request, started: u64, caller: Option<Caller>, w: std.sys.SignalW
             fail e
         }
     }
+    for n in s.pending_notes { s.last.reasons.push(n.clone()) }
     for n in s.news { s.last.reasons.push(n.clone()) }
     s.last
 }

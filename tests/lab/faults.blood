@@ -230,18 +230,24 @@ priv fn gh_faults(mut s: Show) needs { World } fails { Wrong } {
         s.gh([busy()], args: slow, events: [OPENED], signal: INT)?.expect(130, "interrupted", "*", "'head': '$A'")?
     }
     if s.fakes("silence_counts_only_while_the_stream_is_open") {
-        let person = gh(pull(A, [run()], "'reviewRequests': {'nodes': [{'requestedReviewer': ${who("rev")}}]}"))
+        let person = gh(pull(A, [run()], "'reviewDecision': 'REVIEW_REQUIRED', 'reviewRequests': {'nodes': [{'requestedReviewer': ${who("rev")}}]}"))
         let told = s.gh([person.clone()])?
-        told.expect(1, "attention", "review_requested")?
+        told.expect(1, "attention", "review_required review_requested")?
         let lost = "[0,2,\"Event stream closed, reconnecting.\\n\"]"
         let since = told.cursor()
-        let (polls, half, tenth, cut) = all {
+        let asked = "'reviewRequests': {'nodes': [{'requestedReviewer': ${who("rev")}}]}"
+        let partial = "'checkSuites': ${page([], "x")}"
+        let hidden = gh(pull(A, [run(conclusion: "")], asked, partial), "", "'repos/acme/tool/actions/runs?head_sha=$A': $DENIED")
+        s.gh([hidden.clone()], cmd: ONCE, fast: false)?.expect(3, "pending", "check_pending workflows_hidden review_requested")?
+        let (polls, half, tenth, cut, noted) = all {
             s.paced(busy(), "", [])?,
             s.paced(busy(), "", [OPENED])?,
             s.paced(person, since, [OPENED])?,
-            s.paced(person, since, [OPENED, lost.clone()])?
+            s.paced(person, since, [OPENED, lost.clone()])?,
+            s.paced(hidden, "", [OPENED])?
         }
         check(tenth * 2 < half && half * 10 < polls * 8 && cut > half, "$polls polls, $half while open, $tenth while calm, $cut after a cut")?
+        check(tenth * 2 < noted && noted * 10 < polls * 8, "$polls polls, $noted while open with notes")?
     }
     if s.takes("status_and_commits_do_not_listen") {
         let r = s.gh([busy()], cmd: ONCE, fast: false)?
@@ -255,7 +261,7 @@ priv fn gh_faults(mut s: Show) needs { World } fails { Wrong } {
 priv fn Show.paced(s: Show, step: str, since: str, events: Vec<str>) -> u64 needs { World } fails { Wrong } {
     let args: Vec<str> = ["--interval", "250ms", "--timeout", "8s"]
     if !since.is_empty() { args.push("--since"); args.push(since.clone()) }
-    let own = Show { setup: s.setup.clone(), want: "${s.want}-${since.len()}-${events.len()}" }
+    let own = Show { setup: s.setup.clone(), want: "${s.want}-${since.len()}-${events.len()}-${step.len()}" }
     let r = own.gh([step.clone()], args: args, events: events.clone())?
     r.expect(3, "timeout")?
     r.reads(PULL)

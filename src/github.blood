@@ -97,7 +97,7 @@ struct GhPost {
     submitted_at: Option<str>
     body: Option<str>
     url: Option<str>
-    commit: Option<GhOid>
+    last_edited_at: Option<str>
 }
 
 @derive(std.Json)
@@ -354,6 +354,42 @@ priv fn is_silent(body: Option<str>) -> bool {
     left.is_empty()
 }
 
+/// Greptile edits its top-level report in place. A score alone can accompany findings.
+priv fn clean_summary(body: str) -> bool {
+    let parts = body.trim().split("\n\n")
+    if parts.len() != 8 || parts[0] != "<!-- greptile_summary -->" { return false }
+    let heading = parts[1]
+    if !heading.ends_with("</h2>") || heading.contains("\n") { return false }
+    if !heading.starts_with("<h2>Confidence Score: 5/5 <sup>") && !heading.starts_with("<h2>Confidence Score: 5/5<a href=") { return false }
+    match parts[2] {
+        "<!-- greptile-impact-verdict --> This PR is safe to merge." => {}
+        "**[Low impact]** This PR is safe to merge." | "**[Medium impact]** This PR is safe to merge." | "**[High impact]** This PR is safe to merge." => {}
+        _ => return false
+    }
+    if parts[3] != "<h3>Summary</h3>" || parts[4].is_empty() || parts[4].contains("\n") || parts[4].starts_with("<") || parts[5].is_empty() { return false }
+    for line in parts[5].lines() { if !line.starts_with("- ") { return false } }
+    parts[6] == "<!-- greptile_confidence_score:5 -->" && parts[7].starts_with("<sub>Reviews (") && parts[7].ends_with("</sub>") && !parts[7].contains("\n")
+}
+
+/// Keep a later finding visible across cursor resumes, even on an old report.
+priv fn add_comments(mut r: PullRead, posts: Vec<GhPost>) fails { ReadError } {
+    for post in posts {
+        let p = post.clone()
+        let quiet = false
+        if p.author is .Some(a) {
+            if a.kind == "Bot" && a.login is .Some("greptile-apps") {
+                quiet = clean_summary(p.body.clone() ?? "")
+                if p.last_edited_at is .Some(at) {
+                    p.id = "${p.id}:$at"
+                    p.published_at = .Some(at.clone())
+                }
+            }
+        }
+        if !quiet { add_posts(mut r.activity, [p.clone()], r.pushers)? }
+        add_notes(mut r.notes, [p])?
+    }
+}
+
 priv fn add_posts(mut activity: Vec<Activity>, posts: Vec<GhPost>, pushers: Vec<str>) fails { ReadError } {
     for p in posts {
         if p.state is .Some("PENDING") || ((p.state is .Some("APPROVED") || p.state is .Some("DISMISSED")) && is_silent(p.body)) { continue }
@@ -417,38 +453,25 @@ priv fn graphql(t: Target, query: str, vars: Vec<str>) -> GhData needs { Client 
     response.data
 }
 
-priv fn pull_blockers(p: GhPull, head: str) -> Vec<Reason> {
+priv fn pull_blockers(p: GhPull) -> Vec<Reason> {
     let out: Vec<Reason> = []
     let link: Option<str> = .Some(p.url.clone())
     if p.is_draft { out.push(reason(.Draft, "", link)) }
     let asked = false
-    let current = false
     for r in p.latest_opinionated_reviews.nodes {
         if !trusted(r) { continue }
         if r.state is .Some("CHANGES_REQUESTED") {
             asked = true
             out.push(reason(.ChangesRequested, login(r.author), r.url))
         }
-        if r.state is .Some("APPROVED") {
-            if r.commit is .Some(c) { if c.oid == head { current = true } }
-        }
     }
     match p.review_decision {
         .Some("CHANGES_REQUESTED") => { if !asked { out.push(reason(.ChangesRequested, "", link)) } }
         .Some("REVIEW_REQUIRED") => { out.push(reason(.ReviewRequired, "", link)) }
-        .Some("APPROVED") => { if !current { out.push(reason(.ApprovalOutdated, "no approval names the current head", link)) } }
         _ => {}
     }
-    for r in p.review_requests.nodes {
-        if r.requested_reviewer is .Some(a) {
-            if a.kind != "Bot" { out.push(reason(.ReviewRequested, login(.Some(a.clone())), link)) }
-        } else {
-            out.push(reason(.ReviewRequested, "a reviewer the forge does not show", link))
-        }
-    }
     match p.merge_state_status {
-        "CLEAN" | "HAS_HOOKS" | "UNSTABLE" | "UNKNOWN" | "DRAFT" | "DIRTY" => {}
-        "BLOCKED" => { if out.is_empty() { out.push(reason(.RulesUnmet, "", link)) } }
+        "CLEAN" | "HAS_HOOKS" | "UNSTABLE" | "UNKNOWN" | "DRAFT" | "DIRTY" | "BLOCKED" => {}
         "BEHIND" => { out.push(reason(.BehindBase, "", link)) }
         other => { out.push(reason(.MergeBlocked, other, link)) }
     }
@@ -501,7 +524,7 @@ priv fn unapproved(t: Target, head: str, suites: Option<GhSuites>) -> Option<Vec
 }
 
 const PULL_QUERY: str = """
-query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:String){viewer{__typename login} repository(owner:$$owner,name:$$repo){pullRequest(number:$$number){url state isDraft mergeStateStatus reviewDecision headRefOid baseRefName headRefName headRef{target{oid}} headRepository{nameWithOwner} isInMergeQueue timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT,PULL_REQUEST_COMMIT,HEAD_REF_FORCE_PUSHED_EVENT]){nodes{__typename ...on RemovedFromMergeQueueEvent{reason}}} autoMergeRequest{enabledAt} reactionGroups{content reactors{totalCount}} mergeCommit{oid} potentialMergeCommit{oid parents(first:2){nodes{oid}} statusCheckRollup{contexts(first:100){@CONTEXTS}}} commits(last:1){nodes{commit{oid committedDate checkSuites(first:100){pageInfo{hasNextPage endCursor} nodes{status conclusion workflowRun{databaseId url event workflow{databaseId name}}}} statusCheckRollup{contexts(first:100,after:$$checks){@CONTEXTS}}}}} reviewRequests(first:100){nodes{requestedReviewer{__typename ...on User{login} ...on Bot{login} ...on Team{slug} ...on Mannequin{login}}}} reviews(last:100){nodes{@AUTHORED authorCanPushToRepository state submittedAt url body}} latestOpinionatedReviews(first:100){nodes{@AUTHORED authorCanPushToRepository state url commit{oid}}} comments(last:100){nodes{@AUTHORED publishedAt url@BODY}} reviewThreads(first:100,after:$$threads){pageInfo{hasNextPage endCursor} nodes{isResolved path line comments(last:50){nodes{@AUTHORED publishedAt url}}}}}}}
+query($$owner:String!,$$repo:String!,$$number:Int!,$$checks:String,$$threads:String){viewer{__typename login} repository(owner:$$owner,name:$$repo){pullRequest(number:$$number){url state isDraft mergeStateStatus reviewDecision headRefOid baseRefName headRefName headRef{target{oid}} headRepository{nameWithOwner} isInMergeQueue timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT,PULL_REQUEST_COMMIT,HEAD_REF_FORCE_PUSHED_EVENT]){nodes{__typename ...on RemovedFromMergeQueueEvent{reason}}} autoMergeRequest{enabledAt} reactionGroups{content reactors{totalCount}} mergeCommit{oid} potentialMergeCommit{oid parents(first:2){nodes{oid}} statusCheckRollup{contexts(first:100){@CONTEXTS}}} commits(last:1){nodes{commit{oid committedDate checkSuites(first:100){pageInfo{hasNextPage endCursor} nodes{status conclusion workflowRun{databaseId url event workflow{databaseId name}}}} statusCheckRollup{contexts(first:100,after:$$checks){@CONTEXTS}}}}} reviewRequests(first:100){nodes{requestedReviewer{__typename ...on User{login} ...on Bot{login} ...on Team{slug} ...on Mannequin{login}}}} reviews(last:100){nodes{@AUTHORED authorCanPushToRepository state submittedAt url body}} latestOpinionatedReviews(first:100){nodes{@AUTHORED authorCanPushToRepository state url}} comments(last:100){nodes{@AUTHORED publishedAt lastEditedAt url body}} reviewThreads(first:100,after:$$threads){pageInfo{hasNextPage endCursor} nodes{isResolved path line comments(last:50){nodes{@AUTHORED publishedAt url}}}}}}}
 """
 
 /// What all pages of one pull request add up to.
@@ -558,8 +581,7 @@ priv fn add_page(mut r: PullRead, p: GhPull, viewer: str) -> bool fails { ReadEr
     if p.review_threads.page_info.end_cursor is .Some(cursor) { r.threads_after = cursor.clone() }
     if first {
         add_posts(mut r.activity, p.reviews.nodes, r.pushers)?
-        add_posts(mut r.activity, p.comments.nodes, r.pushers)?
-        add_notes(mut r.notes, p.comments.nodes)?
+        add_comments(mut r, p.comments.nodes)?
         add_notes(mut r.notes, p.reviews.nodes)?
         if p.potential_merge_commit is .Some(merge) { add_test_merge(mut r, merge)? }
     }
@@ -581,8 +603,8 @@ priv fn add_test_merge(mut r: PullRead, merge: GhCommit) fails { ReadError } {
     if rollup.contexts.page_info.has_next_page { r.complete = false }
 }
 
-priv fn read_pull(t: Target, number: u64, with_bodies: bool, mut r: PullRead) -> (str, GhPull) needs { Client } fails { ReadError } {
-    let query = PULL_QUERY.replace("@CONTEXTS", CONTEXTS).replace("@AUTHORED", AUTHORED).replace("@BODY", if with_bodies { " body" } else { "" })
+priv fn read_pull(t: Target, number: u64, mut r: PullRead) -> (str, GhPull) needs { Client } fails { ReadError } {
+    let query = PULL_QUERY.replace("@CONTEXTS", CONTEXTS).replace("@AUTHORED", AUTHORED)
     let text: str = query.trim().clone()
     for _page in 0..PAGE_LIMIT {
         let vars: Vec<str> = ["number=$number"]
@@ -596,10 +618,15 @@ priv fn read_pull(t: Target, number: u64, with_bodies: bool, mut r: PullRead) ->
     fail .Fatal("the pull request has more checks or threads than git-ship reads")
 }
 
-/// Bots that were asked for a review, or that reacted with eyes since the head was committed.
-priv fn add_busy_bots(t: Target, number: u64, p: GhPull, head_at: i64, mut snap: Snapshot) needs { Client } fails { ReadError } {
+/// A request names a reviewer. The forge's review decision says whether an approval is missing.
+priv fn add_pull_reviewers(t: Target, number: u64, p: GhPull, head_at: i64, mut snap: Snapshot) needs { Client } fails { ReadError } {
     for r in p.review_requests.nodes {
-        if r.requested_reviewer is .Some(a) { if a.kind == "Bot" { add_bot(mut snap, login(.Some(a.clone()))) } }
+        let name = "a reviewer the forge does not show"
+        if r.requested_reviewer is .Some(a) {
+            name = login(r.requested_reviewer)
+            if a.kind == "Bot" { add_bot(mut snap, name); continue }
+        }
+        snap.notes.push(reason(.ReviewRequested, name, .Some(p.url.clone())))
     }
     let seen = false
     for g in p.reaction_groups.clone() ?? [] { if g.content == "EYES" && g.reactors.total_count > 0 { seen = true } }
@@ -630,7 +657,7 @@ priv fn known_rules(t: Target, base: str, cache: view std.sync.Shared<std.sync.M
 
 pub fn github_pull(t: Target, number: u64, rules: Vec<BotRule>, cache: view std.sync.Shared<std.sync.Mutex<Option<KnownRules>>>) -> Snapshot needs { Client, std.sys.Clock } fails { ReadError } {
     let r = PullRead {}
-    let (viewer, p) = read_pull(t, number, !rules.is_empty(), mut r)?
+    let (viewer, p) = read_pull(t, number, mut r)?
     let life: Life = match p.state { "OPEN" => .Open, "MERGED" => .Merged, _ => .Closed }
     let landed: Option<str> = if p.merge_commit is .Some(m) { .Some(known_sha(m.oid)?) } else { .None }
     let snap = Snapshot { viewer, url: p.url.clone(), life, head: r.head.clone(), base: p.base_ref_name.clone(), landed, activity: r.activity.clone() }
@@ -642,7 +669,7 @@ pub fn github_pull(t: Target, number: u64, rules: Vec<BotRule>, cache: view std.
     }
     if !(life is .Open) { return snap }
     let link: Option<str> = .Some(p.url.clone())
-    snap.blockers = pull_blockers(p, r.head)
+    snap.blockers = pull_blockers(p)
     match unapproved(t, r.head, r.suites)? {
         .Some(held) => { snap.urgent = held }
         .None => { snap.notes.push(reason(.WorkflowsHidden, "the forge did not show whether a workflow waits for approval", link)) }
@@ -653,7 +680,7 @@ pub fn github_pull(t: Target, number: u64, rules: Vec<BotRule>, cache: view std.
     }
     add_threads(mut snap.blockers, r.threads)
     if p.merge_state_status == "UNKNOWN" { snap.waits.push(reason(.MergeStateComputing, "", .None)) }
-    add_busy_bots(t, number, p, r.head_at, mut snap)?
+    add_pull_reviewers(t, number, p, r.head_at, mut snap)?
     apply_bot_rules(mut snap, r.notes, rules, r.head_at)
     if p.merge_state_status == "BLOCKED" && snap.blockers.is_empty() { snap.blockers.push(reason(.RulesUnmet, "", link)) }
     if p.is_in_merge_queue ?? false { snap.waits.push(reason(.InMergeQueue, "", link)) }
