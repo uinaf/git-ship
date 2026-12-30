@@ -71,7 +71,7 @@ priv fn respond(root: str, mut req: http.Request) -> http.Response needs { std.s
 }
 
 /// Serves until it is stopped. Writes the certificate to trust to `ca` once it listens.
-pub fn serve(port: u16, root: str, ca: str) needs { std.sys.Host } fails { std.sys.IoError, tls.CertWriteError, tls.ServerConfigError, http.RouteConflict } {
+pub fn serve(port: u16, root: str, ca: str) needs { std.sys.Host, tls.Tls } fails { std.sys.IoError, tls.CertWriteError, tls.Error, tls.ServerConfigError, http.RouteConflict } {
     let day: i64 = 86_400_000_000_000
     let now = std.sys.Clock.wall().ns
     let ca_key: [u8; 32] = [7; 32]
@@ -83,13 +83,13 @@ pub fn serve(port: u16, root: str, ca: str) needs { std.sys.Host } fails { std.s
     let leaf_pem = tls.cert_pem(leaf.view_of())
     let key_pem = tls.p256_pkcs8_pem(key)?
     let id = tls.ServerIdentity.from_pem(leaf_pem.view_of(), key_pem.view_of(), ["localhost"])?
-    let server = tls.TlsServer.from_config(tls.ServerConfig { identities: [id], fallback: .Some(0), alpn: ["http/1.1"] })?
+    let server = tls.Tls.open_server(tls.ServerConfig { identities: [id], fallback: .Some(0), alpn: ["http/1.1"] })?
     match move (try http.BoundServer.bind(http.ServerConfig { port })) {
         .Ok((bound, handle)) => {
             defer handle.release()
             let _ = try std.sys.Fs.rename("$ca.new", ca)
             provide { Endpoint(root), http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } { bound.run_tls(server)? }
         }
-        .Err(e) => { server.close(); fail e }
+        .Err(e) => { tls.Tls.close_server(server); fail e }
     }
 }
