@@ -7,8 +7,9 @@ commit titles, builds, signs the macOS binary, publishes the release and updates
 
 - The source always says `0.0.0`. Never set a version by hand.
 - Before 1.0.0, a breaking change raises the middle number.
-- Pull requests that change packaging or the release workflow rehearse installation without signing or publishing.
-  Run the workflow by hand to rehearse on any branch, including `main`.
+- The real-client tests and the known bugs run here, on the commit to release. If one fails, nothing is signed or published.
+- Run the workflow by hand to rehearse on any branch, including `main`. It runs the same tests and tries the
+  installation without signing or publishing. Do this after a change to packaging or the workflow.
 - Change installation steps and tests in the [tap formula](https://github.com/uinaf/homebrew-tap/blob/main/Formula/git-ship.rb).
   Keep the [trial template](../packaging/git-ship.rb) in sync. Releases update only archive URLs and checksums.
 - If publication stops, follow the [shared recovery steps](https://github.com/uinaf/.github#publish-cli-archives) with the original run.
