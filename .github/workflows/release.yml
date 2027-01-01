@@ -17,7 +17,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
-    uses: uinaf/.github/.github/workflows/plan-track.yml@08d699dd2c62e326e87ef0180515dcdd26755381 # v6.3.2
+    uses: uinaf/.github/.github/workflows/plan-track.yml@a1933ca6522773e0e8c030c00a10f2324b91e792 # v7.1.0
 
   # Without a version from "plan" this is a rehearsal: it signs and publishes nothing.
   build:
@@ -133,7 +133,7 @@ jobs:
           path: dist
       - name: Unpack
         run: tar xzf "dist/$NAME.tar.gz" -C dist && rm "dist/$NAME.tar.gz"
-      - uses: uinaf/.github/.github/actions/sign-macos@6d8fb244840f47a4d028283b96ec22b9c96b6bdf # v4.23.0
+      - uses: uinaf/.github/.github/actions/sign-macos@a1933ca6522773e0e8c030c00a10f2324b91e792 # v7.1.0
         with:
           path: dist/${{ env.NAME }}/git-ship
           identifier: dev.uinaf.git-ship
@@ -238,7 +238,7 @@ jobs:
       actions: read
       contents: write
       attestations: read
-    uses: uinaf/.github/.github/workflows/publish-track.yml@08d699dd2c62e326e87ef0180515dcdd26755381 # v6.3.2
+    uses: uinaf/.github/.github/workflows/publish-track.yml@a1933ca6522773e0e8c030c00a10f2324b91e792 # v7.1.0
     with:
       artifact-id: ${{ needs.checksums.outputs.artifact-id }}
       notes-id: ${{ needs.plan.outputs.notes-id }}
@@ -250,7 +250,7 @@ jobs:
     permissions:
       contents: read
       attestations: read
-    uses: uinaf/.github/.github/workflows/inspect-release.yml@fb148bcad4d3b60f6fb4b37dd6d2ba46c6348bb3 # v5.1.1
+    uses: uinaf/.github/.github/workflows/inspect-release.yml@a1933ca6522773e0e8c030c00a10f2324b91e792 # v7.1.0
     with:
       require-bloodletter: true
       tag: v${{ needs.plan.outputs.version }}
@@ -266,7 +266,7 @@ jobs:
       id-token: write
       contents: read
       attestations: read
-    uses: uinaf/.github/.github/workflows/update-formula.yml@08d699dd2c62e326e87ef0180515dcdd26755381 # v6.3.2
+    uses: uinaf/.github/.github/workflows/update-formula.yml@a1933ca6522773e0e8c030c00a10f2324b91e792 # v7.1.0
     with:
       version: ${{ needs.plan.outputs.version }}
       notes-id: ${{ needs.plan.outputs.notes-id }}
