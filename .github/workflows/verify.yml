@@ -34,3 +34,39 @@ jobs:
       - name: Find the code each known bug changes
         run: dist/lab mutants --find
       - uses: uinaf/.github/.github/actions/scan@673c908af2bb38ca2a43758b70be756719116003 # v4.16.0
+
+  slow:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ci/two-minute-prs
+      - name: Install Blood
+        run: |
+          tests/blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - name: Fetch pinned packages
+        run: tests/lock.sh
+      - name: Check
+        run: blood check && blood lint && blood test && cd tests/lab && blood check && blood lint
+      - name: Build
+        run: tests/build.sh
+      - name: Install gh and glab
+        run: |
+          tests/clients.sh "$RUNNER_TEMP"
+          sudo dpkg -i "$RUNNER_TEMP/gh.deb" "$RUNNER_TEMP/glab.deb"
+          gh --version && glab --version
+      - name: Run against real clients on loopback
+        run: |
+          sudo sysctl -qw net.ipv4.ip_unprivileged_port_start=443
+          dist/lab run dist/git-ship --clients
+      - name: Check that the tests catch known bugs
+        run: dist/lab mutants
+      - name: Require a lost bug to fail the quick check
+        run: |
+          sed -i 's/=> want == got/=> got == want/' src/decide.blood
+          if dist/lab mutants --find; then exit 1; fi
