@@ -5,7 +5,6 @@
 # Destroy the machine afterwards. Don't run this on a machine you keep.
 set -euo pipefail
 
-GH=2.108.0 GLAB=1.141.0
 WORK=/srv/git-ship
 
 fetch() {
@@ -18,14 +17,8 @@ fetch() {
   apt-get install -y -qq --no-install-recommends clang-19 lld-19 >/dev/null
   "$1/tests/blood.sh" /opt/blood
   mkdir -p /opt/dl
-  cd /opt/dl
-  curl -fsSLO "https://github.com/cli/cli/releases/download/v$GH/gh_${GH}_linux_amd64.deb"
-  curl -fsSLO "https://gitlab.com/gitlab-org/cli/-/releases/v$GLAB/downloads/glab_${GLAB}_linux_amd64.deb"
-  sha256sum -c - <<SUMS
-76a64c047e63e296c7dc193ec56918dd852b6da8f1dbeeab5e60eb1faed01b7f  gh_${GH}_linux_amd64.deb
-c9891fa7d9a5c8a68dfc5e2434f0dac48351ac2b7bfd4b00a4d7a5538bae5ed9  glab_${GLAB}_linux_amd64.deb
-SUMS
-  dpkg -i ./*.deb >/dev/null
+  "$1/tests/clients.sh" /opt/dl
+  dpkg -i /opt/dl/gh.deb /opt/dl/glab.deb >/dev/null
   id lab >/dev/null 2>&1 || useradd -m lab
   rm -rf "$WORK"
   cp -r "$1" "$WORK"
