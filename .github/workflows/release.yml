@@ -39,6 +39,10 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    outputs:
+      macos_arm64: ${{ steps.macos.outputs.artifact-id }}
+      linux_x86_64: ${{ steps.linux_x86.outputs.artifact-id }}
+      linux_arm64: ${{ steps.linux_arm64.outputs.artifact-id }}
     env:
       VERSION: ${{ needs.plan.outputs.version || '0.0.1' }}
     steps:
@@ -72,12 +76,28 @@ jobs:
           cp dist/git-ship man/man1/git-ship.1 LICENSE "dist/$NAME"
           cp "$RUNNER_TEMP/blood/LICENSE" "dist/$NAME/LICENSE-blood"
           tar czf "dist/$NAME.tar.gz" -C dist "$NAME"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: build-${{ matrix.platform }}
           path: dist/*.tar.gz
           if-no-files-found: error
           overwrite: true
+      - id: macos
+        if: matrix.platform == 'macos-arm64'
+        run: echo "artifact-id=$ID" >> "$GITHUB_OUTPUT"
+        env:
+          ID: ${{ steps.upload.outputs.artifact-id }}
+      - id: linux_x86
+        if: matrix.platform == 'linux-x86_64'
+        run: echo "artifact-id=$ID" >> "$GITHUB_OUTPUT"
+        env:
+          ID: ${{ steps.upload.outputs.artifact-id }}
+      - id: linux_arm64
+        if: matrix.platform == 'linux-arm64'
+        run: echo "artifact-id=$ID" >> "$GITHUB_OUTPUT"
+        env:
+          ID: ${{ steps.upload.outputs.artifact-id }}
 
   test:
     needs: plan
@@ -124,12 +144,14 @@ jobs:
       name: release
       deployment: false
     permissions: {}
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     env:
       NAME: git-ship-${{ needs.plan.outputs.version }}-macos-arm64
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: build-macos-arm64
+          artifact-ids: ${{ needs.build.outputs.macos_arm64 }}
           path: dist
       - name: Unpack
         run: tar xzf "dist/$NAME.tar.gz" -C dist && rm "dist/$NAME.tar.gz"
@@ -144,7 +166,8 @@ jobs:
           notary-issuer-id: ${{ vars.APPLE_NOTARY_API_ISSUER_ID }}
       - name: Pack
         run: tar czf "dist/$NAME.tar.gz" -C dist "$NAME"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-macos-arm64
           path: dist/*.tar.gz
@@ -164,12 +187,12 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: build-linux-*
+          artifact-ids: ${{ needs.build.outputs.linux_x86_64 }},${{ needs.build.outputs.linux_arm64 }}
           path: dist
           merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ needs.plan.outputs.version != '' && 'signed' || 'build' }}-macos-arm64
+          artifact-ids: ${{ needs.plan.outputs.version != '' && needs.sign.outputs.artifact-id || needs.build.outputs.macos_arm64 }}
           path: dist
       - name: Write the checksums
         working-directory: dist
