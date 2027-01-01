@@ -13,6 +13,11 @@ dist/lab run dist/git-ship --clients    # real ones, Linux, binds port 443
 dist/lab mutants                        # the scenarios must catch each bug
 ```
 
+A pull request plays the scenarios with the fakes. The
+[Release](.github/workflows/release.yml) workflow also uses the real clients and
+the known bugs, and publishes nothing if they fail. Start it by hand on your
+branch to run them earlier.
+
 No test needs an account or the network. To prove a checkout from scratch, run
 [`tests/guest.sh`](tests/guest.sh) on a throwaway machine. It builds and tests
 offline, and refuses to start if it finds a way out or a credential.
@@ -56,6 +61,6 @@ comparison, a slowdown, or a missed `--extra-page` control. Exit 0 requires
 no detected slowdown in ordinary mode, or a detected slowdown in both
 workloads with `--extra-page`. An inconclusive result cannot establish parity.
 
-Timing uses fake clients only. Linux CI checks ordinary scenarios with real
+Timing uses fake clients only. The Release workflow checks ordinary scenarios with real
 clients on loopback. Only the fake client can signal that it has hung for
 the interruption test. Neither mode establishes [live behavior](https://github.com/uinaf/git-ship/issues/35).

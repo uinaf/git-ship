@@ -171,6 +171,21 @@ priv fn play(me: str, d: str, names: Vec<str>, expected: u8) -> std.sys.Output n
 
 priv fn copy(from: str, to: str) needs { World } fails { Wrong } { if tell("cp", ["-R", from.clone(), to.clone()], ".")?.status != .Code(0) { fail wrong("cannot copy $from") } }
 
+priv fn change(m: Mutant, text: str) -> str fails { Wrong } {
+    let count = text.split(m.old).len() - 1
+    if count != 1 { fail wrong("found $count matches in ${m.file}") }
+    text.replace(m.old, m.new)
+}
+
+/// Checks that the code each bug changes is there exactly once, without building anything.
+pub fn find_mutants(root: str) -> bool needs { World, std.sys.Stdio } {
+    let good = true
+    for m in mutants() {
+        try { let _ = change(m, read("$root/src/${m.file}")?)? } catch { Wrong { why } => { std.sys.Stdio.eprintln("LOST    ${m.name} $why"); good = false } }
+    }
+    good
+}
+
 /// Tries one bug at a desk that no other worker uses.
 priv fn catches(m: Mutant, me: str, top: str) needs { World } fails { Wrong } {
     let n: u64 = 0
@@ -181,9 +196,7 @@ priv fn catches(m: Mutant, me: str, top: str) needs { World } fails { Wrong } {
     defer { let _ = try std.sys.Fs.remove_tree("$top/$n.taken") }
     let path = "$top/$n/src/${m.file}"
     let text = read(path)?
-    let count = text.split(m.old).len() - 1
-    if count != 1 { fail wrong("found $count matches in ${m.file}") }
-    write(path, text.replace(m.old, m.new))?
+    write(path, change(m, text)?)?
     defer { let _ = try write(path, text) }
     build("$top/$n")?
     let said = play(me, "$top/$n", [m.want.clone()], 1)?

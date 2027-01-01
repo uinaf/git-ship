@@ -4,8 +4,6 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-  pull_request:
-    paths: [packaging/**, .github/workflows/release.yml]
 
 permissions: {}
 
@@ -81,10 +79,45 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  test:
+    needs: plan
+    if: >-
+      !cancelled() && (needs.plan.result == 'skipped' ||
+      needs.plan.result == 'success' && needs.plan.outputs.version != '')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: |
+          tests/blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - name: Fetch pinned packages
+        run: tests/lock.sh
+      - name: Check
+        run: blood check && blood lint && blood test && cd tests/lab && blood check && blood lint
+      - name: Build
+        run: tests/build.sh
+      - name: Install gh and glab
+        run: |
+          tests/clients.sh "$RUNNER_TEMP"
+          sudo dpkg -i "$RUNNER_TEMP/gh.deb" "$RUNNER_TEMP/glab.deb"
+          gh --version && glab --version
+      - name: Run against real clients on loopback
+        run: |
+          sudo sysctl -qw net.ipv4.ip_unprivileged_port_start=443
+          dist/lab run dist/git-ship --clients
+      - name: Check that the tests catch known bugs
+        run: dist/lab mutants
+
   # SAFETY: this job holds the signing key, so it must not run code from this repository or the binary.
   sign:
-    needs: [plan, build]
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.plan.outputs.version != '' }}
+    needs: [plan, build, test]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.test.result == 'success' && needs.plan.outputs.version != '' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     environment:
