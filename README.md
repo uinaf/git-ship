@@ -2,8 +2,10 @@
 
 # uinaf/git-ship
 
-Push, run `git ship watch`, and go do something else. It comes back when your
-pull request needs you, or when it's ready.
+After pushing, run `git ship watch --head "$(git rev-parse HEAD)"` on your
+GitHub pull request or GitLab merge request. It waits for a blocking check
+failure, [new feedback](docs/reference.md#what-wakes-watch),
+a new head or a change that's ready to merge. The default timeout is 30 minutes.
 
 ```console
 $ git ship watch
@@ -14,7 +16,7 @@ head      a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1
     https://github.com/acme/tool/actions/runs/1
 ```
 
-Works with GitHub and GitLab, self-hosted too, for you and your coding agent.
+Self-hosted instances work too, with [limits](docs/reference.md#limits).
 
 ## Install
 
@@ -33,22 +35,15 @@ Without Homebrew, take an archive from [Releases] and put `git-ship` on your
 ## Use
 
 ```sh
-git ship plan      # can I push this, or does it need a pull request?
-git ship watch     # wait until something needs me
-git ship status    # look once
-git ship branches  # which local branches have landed?
+git ship plan      # how HEAD can land, checks that passed and next commands
+git ship watch     # wait on the current branch's request
+git ship status    # check once
+git ship branches  # list landed local branches (including squashes) and deletion commands
 ```
 
-- **`plan`** tells you how the current commit may land, which checks already
-  passed, and the commands to run next.
-- **`watch`** returns when a check fails, someone comments, someone else pushes,
-  or the change is ready. After the merge it follows the release and deploy runs,
-  then lists the branches you can delete.
-- **`branches`** finds local branches whose work is on the default branch, squash
-  merges too, and prints the commands to delete them.
-
-`watch` finds the request for your branch. You can also give it the link to any
-pull request, merge request or commit.
+`watch` and `status` also take a request or commit URL. If `watch` sees a
+merge, it follows runs on the landed commit, including releases and deploys.
+On success it lists any leftover branches and worktrees it finds.
 
 git-ship never pushes, merges, comments or deletes. That stays with you, and `ready` is not
 permission to merge.
@@ -59,12 +54,8 @@ permission to merge.
 git ship skill claude --install   # or codex, or opencode
 ```
 
-Then ask it:
-
-> Ship this, and fix whatever comes up.
-
-The agent waits on one command instead of polling, and wakes with one JSON object
-that says what to do. Comments arrive as links, never as text.
+The agent runs `git ship watch --json` once instead of polling. It gets one
+JSON object with links to comments, never their text.
 
 ## Links
 
