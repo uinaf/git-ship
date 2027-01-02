@@ -13,14 +13,14 @@ dist/lab run dist/git-ship --clients    # real ones, Linux, binds port 443
 dist/lab mutants                        # the scenarios must catch each bug
 ```
 
-A pull request plays the scenarios with the fakes. The
-[Release](.github/workflows/release.yml) workflow also uses the real clients and
-the known bugs, and publishes nothing if they fail. Start it by hand on your
-branch to run them earlier.
+Pull requests run the fake clients. To test real clients and known bugs
+before merging, [rehearse a release](docs/releasing.md) on your branch.
 
-No test needs an account or the network. To prove a checkout from scratch, run
-[`tests/guest.sh`](tests/guest.sh) on a throwaway machine. It builds and tests
-offline, and refuses to start if it finds a way out or a credential.
+Tests need no account or external network. For an isolated run, use **only a
+throwaway Debian 12 x86_64 machine**. As root, run `tests/guest.sh fetch`
+online, then `tests/guest.sh prove`. The [script](tests/guest.sh) replaces
+`/srv/git-ship`. Its offline build and tests refuse a network route or
+credential. Destroy the machine afterwards.
 
 Renovate updates Blood in `mise.toml` and `mise.lock`. Nothing else pins it.
 

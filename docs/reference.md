@@ -20,10 +20,11 @@ git ship watch <url> --since <cursor>   # stay quiet about what it already told 
 git ship watch <url> --head <sha>       # you just pushed this commit
 ```
 
-If someone merged another commit than the one you named or `watch` last saw, it
-answers `head_changed`. Resume with its cursor to follow that merge.
-
-Each report ends with a cursor. A change that is still ready answers `ready` again.
+If the merged request's head differs from the one you named or last saw,
+`watch` reports `head_changed`. Resume with its cursor to follow the merge.
+Use `--since` with the cursor from the report, or from stderr after exit 2.
+Without a cursor, start a new watch. It treats existing comments as read.
+A change that's still ready returns `ready` again.
 
 ## Settings
 
@@ -75,11 +76,14 @@ git config --global ship.https://github.com/acme/tool.keep Scan,Deploy # list th
 
 ## What `ready` means
 
-The change is open, its required checks passed on the current head, nothing
-blocks the merge, and the checks stayed unchanged for a minute.
+The request is open and nothing blocks the merge. By default, `watch` waits
+one minute for stable checks (`--settle`) and up to two minutes for a first
+check (`--appear`). With `no_checks_observed`, `ready` gives no evidence
+that any checks ran.
 
-- A check counts only for the current head and, where the rule names one, the
-  right app. A required check that never starts stays pending.
+- Required checks must pass on the current head. A missing one stays pending.
+  If a rule names an app, it must match when known. For statuses with no app
+  information, git-ship relies on the forge's merge decision.
 - Requested changes, unresolved threads and missing required approvals hold
   `ready`. `review_requested` lists pending invitations for information.
   GitHub decides whether earlier approvals still count after a push.
@@ -94,7 +98,8 @@ blocks the merge, and the checks stayed unchanged for a minute.
 - GitLab sometimes never says whether a change can merge, mostly when you aren't a
   developer of the project. After 2 minutes `watch` stops with `merge_state_unknown`.
   Change that with `--merge-wait`.
-- `status` can't tell "no checks" from "not started yet", so it answers `pending`.
+- `status` reads once, so `ready` doesn't establish stability. With no checks
+  and no blockers it returns `pending`: checks may still start.
 - `runs_passed` says nothing about whether a deployment works.
 
 ## What wakes `watch`
@@ -128,13 +133,8 @@ Without them it only polls, and says nothing about it.
 
 ## What a plan promises
 
-| Route | Meaning |
-|---|---|
-| direct | Push it. No check is required. |
-| verified fast forward | Push it. The required checks passed on this exact commit. |
-| queue | Open a request. When it is ready, add it to the merge queue or train. |
-| request | Open a pull or merge request. |
-| nothing to land | The branch already has this work. |
+See [routes and next steps](../skills/git-ship/SKILL.md#plan), including
+what to do when every route is blocked.
 
 - A push route needs proof. If the forge hides a rule, or shows one git-ship
   doesn't know, the plan falls back to a request. Your power to bypass a rule
@@ -169,8 +169,6 @@ Without them it only polls, and says nothing about it.
 
 ## Limits
 
-- `status` reads once, so its `ready` doesn't show that the checks stayed
-  unchanged.
 - `uncommitted_changes` doesn't cover untracked files or submodules.
 - On GitHub it reads the first 100 requested reviewers and review decisions.
 - A follow-up named in `keep` is a reminder in the plan. `watch` doesn't wait for it.
