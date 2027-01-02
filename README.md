@@ -3,9 +3,10 @@
 # uinaf/git-ship
 
 After pushing, run `git ship watch --head "$(git rev-parse HEAD)"` on your
-GitHub pull request or GitLab merge request. It waits for a blocking check
-failure, [new feedback](docs/reference.md#what-wakes-watch),
-a new head or a change that's ready to merge. The default timeout is 30 minutes.
+GitHub pull request or GitLab merge request. It returns when a check that counts fails,
+something else blocks the merge (such as a conflict or a missing review),
+[new feedback](docs/reference.md#what-wakes-watch) arrives, the head changes,
+the request closes or it's ready. The default timeout is 30 minutes.
 
 ```console
 $ git ship watch
@@ -38,7 +39,7 @@ Without Homebrew, take an archive from [Releases] and put `git-ship` on your
 git ship plan      # how HEAD can land, checks that passed and next commands
 git ship watch     # wait on the current branch's request
 git ship status    # check once
-git ship branches  # list landed local branches (including squashes) and deletion commands
+git ship branches  # sort local branches into landed (squashes too), keep and unknown; print deletion commands for landed ones
 ```
 
 `watch` and `status` also take a request or commit URL. If `watch` sees a

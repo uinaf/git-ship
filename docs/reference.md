@@ -22,8 +22,9 @@ git ship watch <url> --head <sha>       # you just pushed this commit
 
 If the merged request's head differs from the one you named or last saw,
 `watch` reports `head_changed`. Resume with its cursor to follow the merge.
-Use `--since` only when the report includes a cursor. A change that's still
-ready returns `ready` again.
+Use `--since` with the cursor from the report, or from stderr after exit 2.
+Without a cursor, start a new watch. It treats existing comments as read.
+A change that's still ready returns `ready` again.
 
 ## Settings
 
